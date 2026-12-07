@@ -22,6 +22,18 @@ And you can embed it in other webpages (like YouTube videos).
 
 
 
+### v2.3.8
+
+* Reworked manga, fixed-layout EPUB, and PDF memory management for memory-constrained devices such as iPad: `at-once` archive extraction now retains raw zip entries lazily instead of eagerly decoding every page into memory/Blob URLs up front, and `on-the-fly` extraction avoids loading unused entries, adds bounded blob/archive caches, and tears down worker/stream state on book unload or error.
+* Added sliding-window eviction for decoded image/fixed-layout iframes and PDF page rasters, cancelling queued/in-flight renders on fast turns and releasing object URLs and transitive CSS resources when pages leave the active window.
+* Improved PC and touch responsiveness by switching layout/scroll/slider/visibility hot paths to coalesced `requestAnimationFrame` scheduling, incremental progress/visibility updates, and compositor-friendly transforms.
+* Fixed reader bugs across Unicode case-folded search offset mapping, rotated PDF text-layer sizing, scroll/layout resize recovery, host-navigation boundary detection, and stale async search focus callbacks.
+* Added regression coverage in `tests/performance-and-bugs.test.js` and `node tests/browser/ipad-memory-eviction.mjs` (included in `bun run test:browser`) verifying bounded live iframes/rasters across multi-page image ZIP, fixed-layout EPUB, and PDF navigation.
+* Refreshed locked dependencies (`dompurify`, `minimatch`, `cross-spawn`, `terser`) to resolve published security advisories.
+
+The reader and `zzz` packages are versioned `2.3.8`; `bun run archive` generates `Bibi-v2.3.8.zip`.
+
+
 ### v2.3.7
 
 * In iPad standalone PWAs, paged reading uses native `click` recognition and the released pointer's reader coordinates. This avoids rejecting taps when WebKit clips the pressed point to a different coordinate.

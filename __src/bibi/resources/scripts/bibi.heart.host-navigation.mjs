@@ -126,6 +126,24 @@ function isBoundary(Distance) {
     return Current.Pages.includes(Edge) && !!Intersection && (Intersection.Contained || Intersection[Distance < 0 ? 'Headed' : 'Footed']);
 }
 
+// O(1) pre-check for a wheel tick: updateCurrent() (and the layout it forces) is only worth paying for when the viewport is
+// already at (or one page from) the book edge, and even then only for an outward wheel direction.
+const nearEdge = Distance => {
+    if(!R.Pages?.length) return true;
+    // Also check physical scroll bounds so a fast scroll landing at the edge before Current updates still triggers on the first outward tick.
+    if(R.Main && C.L_OOBL_L && C.L_SIZE_L) {
+        const Pos = R.Main['scroll' + C.L_OOBL_L], Max = Math.max(0, R.Main['scroll' + C.L_SIZE_L] - R.Main['client' + C.L_SIZE_L]);
+        const PhysicalDir = Distance * (C.L_AXIS_D || 1);
+        const Margin = Math.max(8, R.Main['client' + C.L_SIZE_L] || 0);
+        if(PhysicalDir < 0 ? Pos <= Margin : Pos >= Max - Margin) return true;
+    }
+    const Pages = I.PageObserver?.Current?.Pages, Edge = R.Pages[Distance < 0 ? 0 : R.Pages.length - 1];
+    if(!Pages || !Pages.length) return true; // unknown current view: let isBoundary decide
+    const EdgeIndex = Edge?.Index;
+    if(!Number.isInteger(EdgeIndex)) return true; // without the edge index the distance is unknown: stay conservative
+    return Pages.some(Page => Page === Edge || !Number.isInteger(Page.Index) || Math.abs(Page.Index - EdgeIndex) <= 1);
+};
+
 function hide() {
     if(!Boundary && !Navigating) return;
     ++NavigationGeneration;
@@ -204,7 +222,7 @@ function onWheel(Event) {
     LastWheel = Now;
     if(!operable() || control(Event.target)) return;
     const Distance = direction(Event.deltaX, Event.deltaY);
-    if(!Distance || !Boundary && !isBoundary(Distance)) return;
+    if(!Distance || !Boundary && (!nearEdge(Distance) || !isBoundary(Distance))) return;
     stop(Event);
     advance(Distance, Event);
 }

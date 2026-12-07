@@ -25,7 +25,6 @@ main#bibi-main {
 			opacity .15s ease,
 			filter .15s ease*/;
 		transform-origin: 50% 50%;
-		will-change: scroll-position, padding, transform/*, opacity, filter*/;
 	}
 	html.book-full-height & {
 		height: 100%;
@@ -114,7 +113,6 @@ main#bibi-main {
 		transition:
 			transform 0.5s ease-in-out,
 			opacity .15s ease;
-		will-change: width, height, opacity;
 		html.spread-ltr & { flex-direction: row; }
 		html.spread-rtl & { flex-direction: row-reverse; }
 		html.spread-ttb & { flex-direction: column; }
@@ -143,6 +141,7 @@ main#bibi-main {
 			flex-shrink: 0;
 			position: relative;
 			z-index: 99;
+			contain: layout style;
 			html.spread-horizontal & { height: 100%; }
 			html.spread-vertical & { width: 100%; }
 			html.book-pre-paginated.view-paged.spread-horizontal & { min-width: 100vw; }
