@@ -609,12 +609,25 @@ Bibi.loadBook = (BookInfo) => Promise.resolve().then(() => {
     }
     // Bibi.StartOption.addResetter();
     O.HTML.classList.add('loading-items');
-    let LoadedItems = 0;
+    let LoadedItems = 0, LastNotified = 0, NotifyTimer = 0;
+    const notifyLoadingItems = () => {
+        const Progress = LoadedItems / R.Items.length;
+        // The progress of the load is told only when it has moved enough, and never more often than a frame's worth.
+        if(NotifyTimer || (Progress < 1 && Progress - LastNotified < 0.05)) return;
+        LastNotified = Progress;
+        I.notify(`Loading Items... <span class="sotto">${ LoadedItems }/${ R.Items.length }</span>`);
+        NotifyTimer = setTimeout(() => NotifyTimer = 0, 49);
+    };
     return Promise.all(R.Spreads.map(Spread => L.loadSpread(Spread, { AllowPlaceholderItems: Spread.Index != Bibi.StartOption.TargetSpreadIndex }).then(() => {
-        I.notify(`Loading Items... <span class="sotto">${ LoadedItems += Spread.Items.length }/${ R.Items.length }</span>`);
+        LoadedItems += Spread.Items.length;
+        // A spread of placeholders is not read: its pictures are not there yet, so there is nothing to wait for.
+        if(Spread.Items.every(Item => Item.IsPlaceholder)) return;
+        notifyLoadingItems();
         return new Promise(resolve => setTimeout(resolve, 69));
     }))).then(async () => {
-        O.log(`Loaded. (${ R.Items.length } in ${ R.Spreads.length })`, '</g>');
+        clearTimeout(NotifyTimer);
+        LastNotified = 0;
+        notifyLoadingItems();
         I.notify(`Processing...`);
         await new Promise(resolve => setTimeout(resolve, 69));
         return E.dispatch('bibi:loaded-book', Bibi.Status = Bibi.Loaded = 'Loaded').then(() => O.HTML.classList.remove('loading-items'));

@@ -143,7 +143,6 @@ div#bibi-slider-thumb {
 	margin: auto;
 	//pointer-events: none;
 	background: transparent;
-	will-change: width, height, transform, left, top;
 	&:before,
 	&:after {
 		content: "";

@@ -203,6 +203,84 @@ O.extract = (Source) => {
     });
 };          O.extract.UseErrorAsIsOnRejection = false;
 
+// A file that the at-once extractor kept inside the archive instead of expanding it: it is read from the kept archive
+// now, once, and then behaves like an expanded file. A file that was never expanded and has no archive is missing.
+O.retrieveFromArchive = (Source) => {
+    Source = O.src(Source);
+    if(Source.Retlieving) return Source.Retlieving;
+    if(Source.Content) return Promise.resolve(Source);
+    const Archive = B.Archive;
+    if(!Archive) return Promise.reject(`File Not Included: "${ Source.Path }"`);
+    const EntryName = [Source.ArchiveName, O.archivePath(Source.Path)].find(Name => Name && Archive.files && Archive.files[Name]);
+    if(!EntryName) return Promise.reject(Bibi.ErrorMessages.NotFound);
+    const IsBin = O.isBin(Source);
+    // The file is described now that it is at hand: its name, its media type, and the id the package will look for.
+    if(!Source['media-type']) Source['media-type'] = O.getMediaType(Source.Path);
+    if(!Source.href) Source.href = Source.Path;
+    if(!Source.id) Source.id = Source.Path;
+    return Source.Retlieving = Archive.file(EntryName).async(IsBin ? 'blob' : 'string').then(FileContent => {
+        Source.DataType = IsBin ? 'Blob' : 'Text';
+        Source.Content = IsBin ? FileContent : FileContent.trim();
+        Source.Retlieved = true;
+        delete Source.Retlieving;
+        return Source;
+    }).catch(() => {
+        delete Source.Retlieving;
+        return Promise.reject(Bibi.ErrorMessages.DataInvalid);
+    });
+};
+
+// Frees what an item no longer needs, so that a book of many images does not hold every image it has shown.
+// A source that can be extracted again gives up its content; a source that cannot keeps everything it has.
+O.releaseSource = (Source, ActiveItems) => {
+    if(!Source || typeof Source != 'object') return;
+    const IsReExtractable = !B.ExtractionPolicy || B.ExtractionPolicy == 'on-the-fly' || (B.ExtractionPolicy == 'at-once' && !!B.Archive);
+    if(IsReExtractable) {
+        if(Source.URI && /^blob:/.test(Source.URI)) O.revokeBlobURL(Source.URI);
+        Source.URI = '';
+        Source.Content = '';
+        delete Source.Preprocessed;
+        delete Source.Retlieved;
+    }
+    // Walk transitive resource dependencies (e.g. XHTML -> CSS -> image) so neither indirect active references
+    // are prematurely revoked nor chapter-private CSS child blobs are leaked on eviction.
+    const Resources = Source.Resources;
+    if(!Array.isArray(Resources) || !Resources.length) return;
+    const collectResources = (Root, Visited = new Set()) => {
+        if(!Root || typeof Root != 'object' || Visited.has(Root)) return Visited;
+        Visited.add(Root);
+        if(Array.isArray(Root.Resources)) Root.Resources.forEach(Child => collectResources(Child, Visited));
+        return Visited;
+    };
+    const ReferencedSources = new Set(), ReferencedURIs = new Set();
+    const markReferenced = (Root) => {
+        for(const Node of collectResources(Root)) {
+            ReferencedSources.add(Node);
+            if(Node.URI) ReferencedURIs.add(Node.URI);
+        }
+    };
+    if(B.CoverImage && B.CoverImage.Source) markReferenced(B.CoverImage.Source);
+    (Array.isArray(ActiveItems) ? ActiveItems : []).forEach(Item => {
+        if(!Item || !Item.Source || Item.Source === Source) return;
+        markReferenced(Item.Source);
+    });
+    const Candidates = new Set();
+    Resources.forEach(Child => collectResources(Child, Candidates));
+    Candidates.delete(Source);
+    Candidates.forEach(Resource => {
+        if(!Resource || ReferencedSources.has(Resource) || (Resource.URI && ReferencedURIs.has(Resource.URI))) return;
+        if(IsReExtractable) {
+            if(Resource.URI && /^blob:/.test(Resource.URI)) O.revokeBlobURL(Resource.URI);
+            Resource.URI = '';
+            Resource.Content = '';
+            delete Resource.Preprocessed;
+            delete Resource.Retlieved;
+            Resource.Resources = [];
+        }
+    });
+    Source.Resources = [];
+};
+
 O.download = (Source) => {
     Source = O.src(Source);
     if(Source.Retlieving) return Source.Retlieving;
@@ -261,7 +339,7 @@ O.file = (Source, Opt = {}) => new Promise((resolve, reject) => {
         if(Source.URI || !B.ExtractionPolicy) return O.download(Source);
         switch(B.ExtractionPolicy) {
             case 'on-the-fly': return O.extract(Source);
-            case 'at-once':    return Promise.reject(`File Not Included: "${ Source.Path }"`);
+            case 'at-once':    return O.retrieveFromArchive(Source);
         }
     }).then(() =>
         // A file that was kept as bytes because its name said nothing about its content is decoded once its media type is known.
@@ -297,7 +375,28 @@ O.isTextMediaType = MediaType => /^(text\/|application\/(xhtml\+xml|xml|javascri
     || /\+xml$/i.test(MediaType || '');
 
 O.createDataURL = (DT, CB, MT) => new Promise((o, x) => DT == 'Text' ? o(`data:` + MT + `;base64,` + btoa(String.fromCharCode.apply(null, new TextEncoder().encode(CB)))) : (_ => { _.onload = () => o(_.result); _.onerror = x; _.readAsDataURL(CB); })(new FileReader()));
-O.createBlobURL = (DT, CB, MT) => Promise.resolve(URL.createObjectURL(DT == 'Text' ? new Blob([CB], { type: MT }) : CB));
+O.createBlobURL = (DT, CB, MT) => Promise.resolve().then(() => {
+    const ObjectURL = URL.createObjectURL(DT == 'Text' ? new Blob([CB], { type: MT }) : CB);
+    if(B.BlobURLs) B.BlobURLs.add(ObjectURL);
+    return ObjectURL;
+});
+// An object URL that is no longer used is revoked at once, so that its bytes are freed while the book is read.
+O.revokeBlobURL = (URLString) => {
+    if(typeof URLString != 'string' || !/^blob:/.test(URLString)) return false;
+    if(B.BlobURLs) B.BlobURLs.delete(URLString);
+    try { URL.revokeObjectURL(URLString); } catch(Err) { return false; }
+    return true;
+};
+O.revokeAllBlobURLs = () => {
+    if(!B.BlobURLs) return 0;
+    let Count = 0;
+    for(const URLString of [...B.BlobURLs]) {
+        // Bibi.BookStyleURL is the reader-wide stylesheet created once at startup and reused by every iframe.
+        if(URLString === Bibi.BookStyleURL) continue;
+        if(O.revokeBlobURL(URLString)) Count++;
+    }
+    return Count;
+};
 // O.consumeBlobURL = (BURL, fn) => { const ReturnValue = fn(BURL); URL.revokeObjectURL(BURL); return ReturnValue; };
 
 O.relativePath = (Opt) => { // Opt: { From: URLObject, To: URLObject, /* AllowRootRelative: Boolean */ }
@@ -496,6 +595,9 @@ O.getWritingMode = (Ele) => {
 
 
 O.getElementInnerText = (Ele) => {
+    if(!Ele) return '';
+    const TextContent = typeof Ele.textContent == 'string' ? Ele.textContent : '';
+    if(!TextContent.replace(/[\r\n\s\t ]/g, '')) return ''; // nothing to read: no copy of the element is made
     let InnerText = 'InnerText';
     const Copy = document.createElement('div');
     Copy.innerHTML = Ele.innerHTML.replace(/ (src(set)?|source|(xlink:)?href)=/g, ' data-$1=');
@@ -514,7 +616,7 @@ O.getElementInnerText = (Ele) => {
 O.getElementCoord = (Ele, OPa) => {
     const Coord = { X: Ele.offsetLeft, Y: Ele.offsetTop };
     OPa = OPa && OPa.tagName ? OPa : null;
-    while(Ele.offsetParent != OPa) Ele = Ele.offsetParent, Coord.X += Ele.offsetLeft, Coord.Y += Ele.offsetTop;
+    while(Ele.offsetParent && Ele.offsetParent != OPa) Ele = Ele.offsetParent, Coord.X += Ele.offsetLeft, Coord.Y += Ele.offsetTop;
     return Coord;
 };
 

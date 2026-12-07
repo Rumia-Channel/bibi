@@ -67,6 +67,11 @@ L.initializeBook = (BookInfo = {}) => new Promise((resolve, reject) => {
     B.ZineData = { Source: { Path: 'zine.yaml' } };
     B.ArchiveRoot = '';
     B.ImagePaths = [];
+    // Nothing of the previous book is reused: its object URLs are revoked and its archive and manifest are dropped.
+    // (The cover of the previous book is revoked with them: its source is not part of the new one.)
+    O.revokeAllBlobURLs();
+    B.Archive = null;
+    B.Package.Manifest = {};
     PDF.reset(); // another book is opened: nothing of the previous one may be reused (a local PDF is known by its file name only)
     if(BookDataFormat == 'URI') {
         // Online
@@ -361,8 +366,8 @@ L.loadPackage = () => O.openDocument(B.Package.Source).then(L.loadPackage.proces
             // ZIP entry names are not URLs: preserve literal #, ?, %, Unicode and spaces.
             Source.Path = B.Type == 'ImageZIP' ? Source['href'] : Source.External ? Source['href'] : O.rrr(PackageDir + '/' + Source['href']);
             if(Manifest[Source.Path]) Source = Object.assign(Manifest[Source.Path], Source);
+            Source.Of = []; // a package may be processed again: its list of items is built again rather than added to
             if(!Source.Content) Source.Content = '';
-            Source.Of = [];
             let Properties = _Item.getAttribute('properties');
             if(Properties) {
                 Properties = Properties.trim().replace(/\s+/g, ' ').split(' ');
@@ -461,8 +466,11 @@ L.loadPackage = () => O.openDocument(B.Package.Source).then(L.loadPackage.proces
             Item['idref'] = IDRef;
             if(S['prioritise-fallbacks']) while(Item.Source['fallback']) {
                 const FallbackItem = Manifest[SourcePaths[Item.Source['fallback']]];
-                if(FallbackItem) Item.FallbackChain.push(Item.Source = FallbackItem);
-                else delete Item.Source['fallback'];
+                if(!FallbackItem) { delete Item.Source['fallback']; break; }
+                Item.FallbackChain.push(Item.Source = FallbackItem);
+                // The item now shows the fallback: what it is and where it is are those of the fallback.
+                Item.Type = O.getItemType(Item.Source['media-type']);
+                Item.AnchorPath = Item.Source.Path;
             }
             Item.Source.Of.push(Item);
             let Properties = ItemRef.getAttribute('properties');
@@ -482,14 +490,16 @@ L.loadPackage = () => O.openDocument(B.Package.Source).then(L.loadPackage.proces
             Item['bibi:no-adjustment']     = ItemRef['bibi:no-adjustment']     || undefined;
             Item['bibi:no-padding']        = ItemRef['bibi:no-padding']        || undefined;
             if(Item.Type == 'PDF') R.HasPDFItems = true; // PDF pages are rasterized on demand: see L.loadItem
+            // A placeholder stands in for a file that can be extracted later: a file kept in an at-once book's archive can be.
+            const AllowPlaceholder = B.ExtractionPolicy != 'at-once' || !!B.Archive;
             Object.assign(Item, Item['rendition:layout'] == 'reflowable' ? {
                 Reflowable: true, PrePaginated: false,
-                AllowPlaceholder: Item.Type == 'PDF' ? true : B.ExtractionPolicy != 'at-once' && Item['bibi:allow-placeholder'],
+                AllowPlaceholder: Item.Type == 'PDF' ? true : AllowPlaceholder && Item['bibi:allow-placeholder'],
                 NoAdjustment: Item['bibi:no-adjustment'] ? true : false,
                 NoPadding: Item['bibi:no-padding'] ? true : false
             } : {
                 Reflowable: false, PrePaginated: true,
-                AllowPlaceholder: Item.Type == 'PDF' ? true : B.ExtractionPolicy != 'at-once' && (Item['bibi:allow-placeholder'] || Metadata['rendition:layout'] == 'pre-paginated'),
+                AllowPlaceholder: Item.Type == 'PDF' ? true : AllowPlaceholder && (Item['bibi:allow-placeholder'] || Metadata['rendition:layout'] == 'pre-paginated'),
                 NoAdjustment: true,
                 NoPadding: true
             });
@@ -603,8 +613,17 @@ L.createCover = () => {
             VCoverIcon.remove(), PCoverIcon.remove();
         }
         const CoverImageURI = CoverImageSource.URI;
+        // A cover that replaces another one takes its object URL, and its picture, with it.
+        if(L.createCover.LastURI && L.createCover.LastURI != CoverImageURI) O.revokeBlobURL(L.createCover.LastURI);
+        L.createCover.LastURI = CoverImageURI;
         sML.style(VCover, { 'background-image': 'url(' + CoverImageURI + ')' });
-        PCover.insertBefore(sML.create('img', { src: CoverImageURI }), PCover.Info);
+        const PCoverImages = [...PCover.querySelectorAll(':scope > img')];
+        if(!PCoverImages.length) {
+            PCover.insertBefore(sML.create('img', { src: CoverImageURI }), PCover.Info);
+        } else PCoverImages.forEach((PCoverImage, Index) => {
+            if(Index) return PCoverImage.remove(); // one cover, one picture
+            PCoverImage.src = CoverImageURI;
+        });
         VCover.className = PCover.className = 'with-cover-image';
     }).catch(() => {
         // (do nothing)
@@ -787,20 +806,57 @@ L.loadSpread = (Spread, Opt = {}) => new Promise((resolve, reject) => {
 
 L.loadItem = async (Item, Opt = {}) => {
     const ProcessID = Item.LoadingProcessID = O.id();
+    // Turning down a PDF item cancels any in-flight raster immediately so it does not hold a render slot while awaiting Item.Loading.
+    if(Opt && Opt.AllowPlaceholder && Item && Item.Type == 'PDF') PDF.release(Item);
     await Promise.resolve(Item.Loading);
     const IsPlaceholder = Opt.AllowPlaceholder ? (Item.Type == 'PDF' || B.Type == 'ImageZIP' || (S['allow-placeholders'] && Item.AllowPlaceholder)) : false;
     const ItemBox = Item.Box;
     const classify = (ClassName, TF) => [Item, ItemBox].forEach(TF ? Ele => Ele.classList.add(ClassName) : Ele => Ele.classList.remove(ClassName));
+    // A placeholder that has never been mounted is set up at once; an item that was loaded or mounted
+    // must go through teardown so its iframe, PDF raster, and blob URLs are genuinely freed.
+    if(IsPlaceholder) {
+        const Viewport = Item.Viewport;
+        if(Item.Loaded || Item.parentElement || Item.PDFRasterized || Item.src || (Item.Source && Item.Source.URI && /^blob:/.test(Item.Source.URI))) {
+            O.log(`Item#${ String(Item.Index).padStart(3, 0) } is turned DOWN: Placeholder`);
+            if(Item.Type == 'PDF') PDF.release(Item);
+            if(Item.contentWindow) try { Item.contentWindow.stop(); } catch(Err) {}
+            if(Item.contentDocument) try { Item.contentDocument.querySelectorAll('[src], [*|href]').forEach(Ele => ['src','href','xlink:href'].forEach(Att => Ele.removeAttribute(Att)) || Ele.remove()); } catch(Err) {}
+            if(Item.parentElement) Item.parentElement.removeChild(Item);
+            Item.src = '';
+            clearInterval(Item.ReloadTimer);
+            delete Item.ReloadTimer;
+            if(Item.onLoaded) { Item.removeEventListener('load', Item.onLoaded); delete Item.onLoaded; }
+            if(Item.Type != 'PDF') {
+                O.releaseSource(Item.Source, [...(Item.Source.Of || []), ...R.Items].filter(Other => Other && Other != Item && Other.Loaded && !Other.IsPlaceholder));
+                if(Item.Source.URI) delete Item.Source.Content;
+            }
+        }
+        Item.Viewport = Viewport;
+        Item.IsPlaceholder = true;
+        Item.Loaded = false;
+        Item.Turned = 'Down';
+        Item.HTML = Item.Head = Item.Body = Item.Foot = Item.Pages[0];
+        classify('loading', false);
+        classify('loaded', false);
+        classify('placeholder', true);
+        delete Item.LoadingProcessID;
+        E.dispatch('bibi:prepared-placeholder', Item);
+        return Item;
+    }
     let ContentURL, LoadError;
-    return Item.Loading = new Promise((resolve, reject) => {
-        Item.IsPlaceholder = IsPlaceholder;
+    return Item.Loading = new Promise((resolve) => {
+        Item.IsPlaceholder = false;
         classify('loading', true);
         classify('loaded', false);
-        classify('placeholder', IsPlaceholder);
-        !IsPlaceholder ? resolve() : reject('Placeholder');
+        classify('placeholder', false);
+        resolve();
     }).then(() => O.chain({ assure: () => ProcessID == Item.LoadingProcessID, Label: 'L.loadItem' },
         ...(Item.Source.External ? [
-            S['allow-external-item-href'] ? ContentURL = Item.Source.Path : Promise.reject('External Item Not Allowed')
+            S['allow-external-item-href'] ? (
+                // A PDF served from outside has to be fetched to be parsed: its bytes are the item's content.
+                Item.Type == 'PDF' ? () => L.fetchAndBuildItemSourceText(Item)
+                                  : ContentURL = Item.Source.Path
+            ) : Promise.reject('External Item Not Allowed')
         ] : [
             () => L.fetchAndBuildItemSourceText(Item),
             O.EnabledIFramesWithBlobURL ? async () => ContentURL = await O.createBlobURL('Text', Item.SourceText, 'application/xhtml+xml') : undefined
@@ -814,34 +870,51 @@ L.loadItem = async (Item, Opt = {}) => {
         // Item.stamp('Loaded');
         E.dispatch('bibi:loaded-item', Item);
     }).catch(Reason => { // Placeholder (or Error)
-        if(B.Type == 'ImageZIP' && !IsPlaceholder && ProcessID == Item.LoadingProcessID) LoadError = Reason || Bibi.ErrorMessages.DataInvalid;
+        const IsEviction = ProcessID != Item.LoadingProcessID; // another load took over: this one was evicted, not failed
+        const Quiet = /^Placeholder$/i.test(Reason) || /abort/i.test(String(Reason && Reason.message || Reason));
+        if(!IsEviction && (B.Type == 'ImageZIP' || B.Type == 'PDF') && !Quiet) LoadError = Reason || Bibi.ErrorMessages.DataInvalid;
         O.log(`Item#${ String(Item.Index).padStart(3, 0) } is turned DOWN:`, Reason);
-        classify('loaded', false);
-        classify('placeholder', true);
-        if(Item.Type == 'PDF') PDF.release(Item); // the rasterized page is freed with the item
-        if(Item.contentWindow) Item.contentWindow.stop() || O.log(`Item#${ String(Item.Index).padStart(3, 0) } STOPPED its window.`);
-        if(Item.contentDocument) Item.contentDocument.querySelectorAll('[src], [*|href]').forEach(Ele => ['src','href','xlink:href'].forEach(Att => Ele.removeAttribute(Att)) || Ele.remove()) || O.log(`Item#${ String(Item.Index).padStart(3, 0) } REMOVED its elements.`);
-        if(Item.parentElement) Item.parentElement.removeChild(Item);
-        Item.src = '';
-        Item.HTML = Item.Head = Item.Body = Item.Foot = Item.Pages[0];
-        Item.IsPlaceholder = true;
-        Item.Loaded = false;
-        Item.Turned = 'Down';
-        E.dispatch('bibi:prepared-placeholder', Item);
+        const Viewport = Item.Viewport; // what the item is, is kept: the placeholder is fitted from it
+        if(ProcessID == Item.LoadingProcessID) {
+            classify('loaded', false);
+            classify('placeholder', true);
+            if(Item.Type == 'PDF') PDF.release(Item); // the rasterized page is freed with the item
+            if(Item.contentWindow) Item.contentWindow.stop() || O.log(`Item#${ String(Item.Index).padStart(3, 0) } STOPPED its window.`);
+            if(Item.contentDocument) Item.contentDocument.querySelectorAll('[src], [*|href]').forEach(Ele => ['src','href','xlink:href'].forEach(Att => Ele.removeAttribute(Att)) || Ele.remove()) || O.log(`Item#${ String(Item.Index).padStart(3, 0) } REMOVED its elements.`);
+            if(Item.parentElement) Item.parentElement.removeChild(Item);
+            Item.src = '';
+            Item.HTML = Item.Head = Item.Body = Item.Foot = Item.Pages[0];
+            Item.IsPlaceholder = true;
+            Item.Loaded = false;
+            Item.Turned = 'Down';
+            E.dispatch('bibi:prepared-placeholder', Item);
+        }
+        // A page that is no longer shown gives back what it holds, so that a long book does not keep every picture it showed.
+        if(ProcessID == Item.LoadingProcessID) {
+            if(Item.Type != 'PDF') {
+                O.releaseSource(Item.Source, [...(Item.Source.Of || []), ...R.Items].filter(Other => Other && Other != Item && Other.Loaded && !Other.IsPlaceholder));
+                if(Item.Source.URI) delete Item.Source.Content;
+            }
+            Item.Viewport = Viewport;
+        }
     }).then(() => {
-        classify('loading', false);
-        clearInterval(Item.ReloadTimer);
-        delete Item.ReloadTimer;
-        URL.revokeObjectURL(ContentURL);
-        Item.removeEventListener('load', Item.onLoaded);
-        delete Item.onLoaded;
-        // A PDF shares its bytes; an at-once image ZIP placeholder owns its bytes until its first blob URL.
-        if(Item.Type != 'PDF' && (B.Type != 'ImageZIP' || Item.Source.URI)) delete Item.Source.Content;
-        delete Item.Source.Preprocessed;
-        delete Item.Source.Retlieved;
-        delete Item.SourceText;
-        delete Item.LoadingProcessID;
-        window.focus();
+        if(ProcessID == Item.LoadingProcessID) {
+            classify('loading', false);
+            clearInterval(Item.ReloadTimer);
+            delete Item.ReloadTimer;
+            O.revokeBlobURL(ContentURL);
+            Item.removeEventListener('load', Item.onLoaded);
+            delete Item.onLoaded;
+            // A PDF shares its bytes; an at-once image ZIP placeholder owns its bytes until its first blob URL.
+            if(Item.Type != 'PDF' && (B.Type != 'ImageZIP' || Item.Source.URI)) delete Item.Source.Content;
+            delete Item.Source.Preprocessed;
+            delete Item.Source.Retlieved;
+            delete Item.SourceText;
+            delete Item.LoadingProcessID;
+            // The keyboard belongs to the book: the window is taken back only from a button or a link, not from a text field.
+            const ActiveElement = document.activeElement;
+            if(!ActiveElement || ActiveElement == document.body || /^iframe$/i.test(ActiveElement.tagName)) window.focus();
+        }
         if(LoadError) throw LoadError;
         return Item;
     });
@@ -965,7 +1038,8 @@ L.fetchAndBuildItemSourceText = async (Item) => {
             Item.Type == 'BitmapImage' ? {
                 URI: true,
                 finalize: () => {
-                    Item.SourceText = `<img class="bibi-spine-item-image" alt="" src="${ escapeXML(Item.Source.URI) }" />`;
+                    // The picture of a page is decoded off the main thread: the page is fitted from the picture's own size, and does not wait for it.
+                    Item.SourceText = `<img class="bibi-spine-item-image" alt="" decoding="async" src="${ escapeXML(Item.Source.URI) }" />`;
                 }
             } :
             Item.Type == 'PDF' ? {
@@ -975,9 +1049,13 @@ L.fetchAndBuildItemSourceText = async (Item) => {
                     const Size = await PDF.getPageSize(Doc, PageNo);
                     Item.Viewport = { Width: Size.Width, Height: Size.Height }; // the PDF page box: the item is fitted to the stage from it
                     const Rendered = await PDF.renderInto(Item, Doc, PageNo, new Set((I.PageObserver.IntersectingPages || []).map(Page => Page.Item)));
+                    // A page that is turned is told so: pdf.js positions text in unrotated coordinates and CSS rotates the layer.
+                    const Rotation = ((Rendered.TextLayer && Rendered.TextLayer.Rotation) || 0) % 360 || 0;
+                    const TextW = (Rendered.TextLayer && Rendered.TextLayer.Width) || Size.Width;
+                    const TextH = (Rendered.TextLayer && Rendered.TextLayer.Height) || Size.Height;
                     Item.SourceText = `<span class="bibi-pdf-frame">`
-                        + `<img class="bibi-spine-item-image bibi-pdf-page" alt="" src="${ Rendered.URL }" style="width:${ Size.Width }px;height:${ Size.Height }px" />`
-                        + (Rendered.TextLayer ? `<span class="bibi-pdf-text-layer" style="--total-scale-factor:1;--min-font-size:${ Rendered.TextLayer.MinFontSize || 1 };width:${ Size.Width }px;height:${ Size.Height }px">${ Rendered.TextLayer.HTML }</span>` : '')
+                        + `<img class="bibi-spine-item-image bibi-pdf-page" alt="" decoding="async" src="${ Rendered.URL }" style="width:${ Size.Width }px;height:${ Size.Height }px" />`
+                        + (Rendered.TextLayer ? `<span class="bibi-pdf-text-layer"${ Rotation ? ` data-main-rotation="${ Rotation }"` : '' } style="--total-scale-factor:1;--min-font-size:${ Rendered.TextLayer.MinFontSize || 1 };width:${ TextW }px;height:${ TextH }px">${ Rendered.TextLayer.HTML }</span>` : '')
                         + `</span>`;
                 },
                 finalize: () => {}
@@ -1139,11 +1217,18 @@ L.patchItemStyles = (Item) => { // only for reflowable.
     );
 };
 
+const rawLoadItem = L.loadItem;
 class processItemConc extends Conc {
     constructor(...Args) {
         super(...Args);
         if(this.ConcurrencyLimit) Object.defineProperties(this, { Logger: { get: () => Bibi.Debug && window.O } });
-        return (Item, ...Args) => this.order({ Label: Item?.IsItem ? 'Item#' + String(Item.Index).padStart(3, '0') : undefined }, Item, ...Args);
+        return (Item, ...Args) => {
+            const Opt = Args[0];
+            if(this.Name == 'L.loadItem' && Opt && Opt.AllowPlaceholder && Item && (Item.Type == 'PDF' || B.Type == 'ImageZIP' || (S['allow-placeholders'] && Item.AllowPlaceholder))) {
+                return rawLoadItem(Item, ...Args);
+            }
+            return this.order({ Label: Item?.IsItem ? 'Item#' + String(Item.Index).padStart(3, '0') : undefined }, Item, ...Args);
+        };
     };
 };
 (Ps => Object.keys(Ps).forEach(PN => {
