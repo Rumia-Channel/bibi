@@ -186,7 +186,8 @@ R.layOutSpread = (Spread, Opt = {}) => new Promise(resolve => {
         const ChangedSpreadBoxLength = Spread.Box['offset' + C.L_SIZE_L] - Spread.PreviousSpreadBoxLength;
         if(ChangedSpreadBoxLength != 0) {
             const Correct = (C.L_AXIS_L == 'X' && O.getElementCoord(Spread, R.Main).X + Spread.offsetWidth <= R.Main.scrollLeft + R.Main.offsetWidth);
-            R.Main.Book.style[C.L_SIZE_l] = (parseFloat(getComputedStyle(R.Main.Book)[C.L_SIZE_l]) + ChangedSpreadBoxLength) + 'px';
+            const BookLength = parseFloat(R.Main.Book.style[C.L_SIZE_l]); // the strip length is only ever written by layOutSpread/layOutStage: no style recalc needed per page turn
+            R.Main.Book.style[C.L_SIZE_l] = ((BookLength === BookLength ? BookLength : parseFloat(getComputedStyle(R.Main.Book)[C.L_SIZE_l])) + ChangedSpreadBoxLength) + 'px';
             if(Correct) {
                 R.Main.scrollLeft += ChangedSpreadBoxLength;
                 if(I.Slider.ownerDocument) {
@@ -202,24 +203,30 @@ R.layOutSpread = (Spread, Opt = {}) => new Promise(resolve => {
 });
 
 
-R.layOutItem = async (Item) => {
-    await E.dispatch('bibi:is-going-to:lay-out-item', Item);
-    const SoloMediaEl = (Item.OnlySingleSVG || Item.OnlySingleImg) ? R.renderPrePaginatedItem.getSingleMediaElement(Item) : null;
-    const SoloSizeVerdict = SoloMediaEl ? R.singleMediaIsBig(SoloMediaEl) : null;
-    if(SoloSizeVerdict !== null) Item.SingleMediaIsBig = SoloSizeVerdict; // dimensions resolved (e.g. image finished loading)
-    const SoloBigPicture = (Item.OnlySingleSVG || Item.OnlySingleImg) && Item.SingleMediaIsBig !== false && !Item.BibiDonationDonor; // moved illustrations are no longer fitted solo pages; their empty source items collapse below
-    const HuskDissolved = Item.BibiDonationDonor && R.isBlankPageContent(Item); // empty husk: drop pages and skip render (modeless items have no writing mode for the column machinery)
-    if(HuskDissolved) {
-        Item.Pages.forEach(Page => { delete Page.IsPage; try { I.PageObserver.unobservePageIntersection(Page); } catch(Err) {} if(Page.parentNode) Page.parentNode.removeChild(Page); });
-        Item.Pages = [];
-    }
-    await (HuskDissolved ? Promise.resolve() : ((Item.Reflowable && !SoloBigPicture) ? R.renderReflowableItem(Item) : R.renderPrePaginatedItem(Item))); // big single-media pages (even in reflowable books) are fitted pictures, not column text
-    R.requestTwoPaneRegroup(); // late-aspect convergence: regroup is signature-guarded, relayout is targeted
-    Item.TwoPaneRendered = true;
-    if(Item.Reflowable && Item.Spread && Item.Spread.PaneWidthFactor == 0.5 && Item.Pages.length != 1) Item.TwoPaneSoloLocked = true; // half pane overflowed: keep solo from now on (stops pair/solo flapping)
-    if(Item.Spread && (Item.OnlySingleSVG || Item.OnlySingleImg)) { const SoloMedia = R.renderPrePaginatedItem.getSingleMediaElement(Item); if(SoloMedia && /^img$/i.test(SoloMedia.tagName) && !(SoloMedia.naturalWidth > 0)) SoloMedia.addEventListener('load', () => R.requestTwoPaneRegroup(), { once: true }); } // late image dimensions can flip the solo/pair verdict
-    await E.dispatch('bibi:laid-out-item', Item);
-    return Item;
+R.layOutItem = (Item) => {
+    // Overlapping calls for one Item (a donation sweep, an image-load retry and a regroup can start one while another still awaits its iframe load)
+    // must not build Item.Pages concurrently. Serialize them on the Item; even a rejected layout must not poison the queue.
+    const LayingOut = Promise.resolve(Item.LayingOutItem).catch(() => {}).then(async () => {
+        await E.dispatch('bibi:is-going-to:lay-out-item', Item);
+        const SoloMediaEl = (Item.OnlySingleSVG || Item.OnlySingleImg) ? R.renderPrePaginatedItem.getSingleMediaElement(Item) : null;
+        const SoloSizeVerdict = SoloMediaEl ? R.singleMediaIsBig(SoloMediaEl) : null;
+        if(SoloSizeVerdict !== null) Item.SingleMediaIsBig = SoloSizeVerdict; // dimensions resolved (e.g. image finished loading)
+        const SoloBigPicture = (Item.OnlySingleSVG || Item.OnlySingleImg) && Item.SingleMediaIsBig !== false && !Item.BibiDonationDonor; // moved illustrations are no longer fitted solo pages; their empty source items collapse below
+        const HuskDissolved = Item.BibiDonationDonor && R.isBlankPageContent(Item); // empty husk: drop pages and skip render (modeless items have no writing mode for the column machinery)
+        if(HuskDissolved) {
+            Item.Pages.forEach(Page => { delete Page.IsPage; try { I.PageObserver.unobservePageIntersection(Page); } catch(Err) {} if(Page.parentNode) Page.parentNode.removeChild(Page); });
+            Item.Pages = [];
+        }
+        await (HuskDissolved ? Promise.resolve() : ((Item.Reflowable && !SoloBigPicture) ? R.renderReflowableItem(Item) : R.renderPrePaginatedItem(Item))); // big single-media pages (even in reflowable books) are fitted pictures, not column text
+        if(R.TwoPane || B.Reflowable) R.requestTwoPaneRegroup(); // late-aspect convergence: regroup is signature-guarded, relayout is targeted (a no-op for single-pane pre-paginated books)
+        Item.TwoPaneRendered = true;
+        if(Item.Reflowable && Item.Spread && Item.Spread.PaneWidthFactor == 0.5 && Item.Pages.length != 1) Item.TwoPaneSoloLocked = true; // half pane overflowed: keep solo from now on (stops pair/solo flapping)
+        if(Item.Spread && (Item.OnlySingleSVG || Item.OnlySingleImg)) { const SoloMedia = R.renderPrePaginatedItem.getSingleMediaElement(Item); if(SoloMedia && /^img$/i.test(SoloMedia.tagName) && !(SoloMedia.naturalWidth > 0)) SoloMedia.addEventListener('load', () => R.requestTwoPaneRegroup(), { once: true }); } // late image dimensions can flip the solo/pair verdict
+        await E.dispatch('bibi:laid-out-item', Item);
+        return Item;
+    });
+    Item.LayingOutItem = LayingOut;
+    return LayingOut;
 };
 
 
@@ -687,6 +694,7 @@ R.renderPrePaginatedItem = (Item) => new Promise(resolve => {
 
 R.organizePages = () => R.Pages = R.Spreads.reduce((NewPages, Spread) => Spread.Pages.reduce((NewPages, Page) => { Page.Index = NewPages.push(Page) - 1; return NewPages; }, NewPages), []);
 R.isBlankPageContent = (Item) => { // true only when the document is present and provably empty
+    if(!Item || Item.PrePaginated || Item.Type == 'PDF' || Item.Type == 'BitmapImage' || Item.OnlySingleImg || Item.OnlySingleSVG || !Item.Body) return false; // a fixed page or a picture is content by definition: never pay for a DOM text scan to learn it
     try {
         const Doc = Item.contentDocument;
         if(!Doc || !Doc.body) return false;
@@ -964,10 +972,11 @@ R.changeView = (Par) => { if(!Par) return false;
         default: return false;
     }
     // Direction changes must retain the API's current page, not the viewport's midpoint element.
-    const DirectionPage = L.Opened && Par.PageProgressionDirection != B.PPD ? R.getPage() : null;
+    const PrevPPD = B.PPD;
+    const DirectionPage = L.Opened && Par.PageProgressionDirection != PrevPPD ? R.getPage() : null;
     let ToLayOut = false;
     if(S.RVM != Par.Mode) ToLayOut = true;
-    if(Par.PageProgressionDirection != B.PPD) {
+    if(Par.PageProgressionDirection != PrevPPD) {
         B.PPD = Par.PageProgressionDirection;
         ToLayOut = true;
     }
@@ -997,16 +1006,29 @@ R.changeView = (Par) => { if(!Par) return false;
             O.HTML.classList.remove('changing-view');
             O.HTML.classList.remove('busy');
             O.Busy = false;
+            if(S['keep-settings']) {
+                const BookSettings = { RVM: Par.Mode, FBL: Par.FullBreadthLayoutInScroll };
+                if(B.Type == 'PDF' || B.Type == 'ImageZIP') BookSettings.PPD = B.PPD;
+                I.Oven.Biscuits.memorize('Book', BookSettings);
+            }
             setTimeout(() => E.dispatch('bibi:changed-view', Par.Mode), 0);
+        }).catch(() => { // a rejected layout must not leave the reader busy (or 'changing-view') for good
+            O.HTML.classList.remove('changing-view');
+            O.HTML.classList.remove('busy');
+            O.Busy = false;
+            if(!R.LayingOut) return;
+            B.PPD = PrevPPD; // restore uncommitted direction so the retry does not short-circuit as a no-op
+            const Rerun = () => { E.remove('bibi:laid-out', Rerun); if(L.Opened) R.changeView(Par); };
+            E.add('bibi:laid-out', Rerun); // the running layout owns the book: retry this view once it has settled
         });
     } else {
         S.update(Setting);
+        if(S['keep-settings']) {
+            const BookSettings = { RVM: Par.Mode, FBL: Par.FullBreadthLayoutInScroll };
+            if(B.Type == 'PDF' || B.Type == 'ImageZIP') BookSettings.PPD = B.PPD;
+            I.Oven.Biscuits.memorize('Book', BookSettings);
+        }
         if(!L.Opened) L.play();
-    }
-    if(S['keep-settings']) {
-        const BookSettings = { RVM: Par.Mode, FBL: Par.FullBreadthLayoutInScroll };
-        if(B.Type == 'PDF' || B.Type == 'ImageZIP') BookSettings.PPD = B.PPD;
-        I.Oven.Biscuits.memorize('Book', BookSettings);
     }
 };
 
@@ -1032,19 +1054,22 @@ R.focusOn = (Par, Opt) => new Promise((resolve, reject) => { // Par = { Destinat
             const Rect = Dest.Range ? Dest.Range.getBoundingClientRect() : Dest.Element.getBoundingClientRect();
             FocusPoint = O.getElementCoord(Item, R.Main)[C.L_AXIS_L] + (Item.NoPadding ? 0 : Item.Padding[C.L_OOBL_L]) + Rect[C.L_BASE_b];
         } else {
+            const PageLength = Page['offset' + C.L_SIZE_L]; // geometry reads flush layout: read each box once, not once per use
             FocusPoint = O.getElementCoord(Page, R.Main)[C.L_AXIS_L];
-            if(Side == 'after') FocusPoint += (Page['offset' + C.L_SIZE_L] - R.Stage[C.L_SIZE_L]) * C.L_AXIS_D;
+            if(Side == 'after') FocusPoint += (PageLength - R.Stage[C.L_SIZE_L]) * C.L_AXIS_D;
             if(S.SLD == 'rtl') FocusPoint += Page.offsetWidth;
         }
         if(S.SLD == 'rtl') FocusPoint -= R.Stage.Width;
     } else {
-        if(R.Stage[C.L_SIZE_L] >= Page.Spread['offset' + C.L_SIZE_L]) {
+        const StageLength = R.Stage[C.L_SIZE_L], SpreadLength = Page.Spread['offset' + C.L_SIZE_L];
+        if(StageLength >= SpreadLength) {
             FocusPoint = O.getElementCoord(Page.Spread, R.Main)[C.L_AXIS_L];
-            FocusPoint -= Math.floor((R.Stage[C.L_SIZE_L] - Page.Spread['offset' + C.L_SIZE_L]) / 2);
+            FocusPoint -= Math.floor((StageLength - SpreadLength) / 2);
         } else {
+            const PageLength = Page['offset' + C.L_SIZE_L];
             FocusPoint = O.getElementCoord(Page, R.Main)[C.L_AXIS_L];
-            if(R.Stage[C.L_SIZE_L] > Page['offset' + C.L_SIZE_L]) FocusPoint -= Math.floor((R.Stage[C.L_SIZE_L] - Page['offset' + C.L_SIZE_L]) / 2);
-            else if(Side == 'after') FocusPoint += (Page['offset' + C.L_SIZE_L] - R.Stage[C.L_SIZE_L]) * C.L_AXIS_D;
+            if(StageLength > PageLength) FocusPoint -= Math.floor((StageLength - PageLength) / 2);
+            else if(Side == 'after') FocusPoint += (PageLength - StageLength) * C.L_AXIS_D;
         }
     }
     if(R.TwoPane && Page.Spread.TwoPaneGroup && Page.Spread.TwoPaneGroup.length > 1) { // either member targets the whole opening, including already visible pairs with unequal page heights

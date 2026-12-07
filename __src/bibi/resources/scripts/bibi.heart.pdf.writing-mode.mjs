@@ -21,6 +21,7 @@ const Defaults = {
     smallGlyphSizeRatio: 0.6,   // a glyph smaller than this share of the median size is a sub-ordinate text (ruby, furigana)
     smallGlyphWeight: 0.25,     // ... and it counts this much
     maxGlyphsPerRun: 400,       // the characters of one text item that are taken apart (a long item must not blow up the analysis)
+    maxPageGlyphs: 4000,        // the glyphs that one page is taken apart into (a page of a whole book in one document must not blow up the analysis)
     weights: { align: 0.45, flow: 0.15, direction: 0.10, order: 0.10, explicit: 0.20 }
 };
 
@@ -40,6 +41,7 @@ const optionsOf = (Options) => {
         smallGlyphSizeRatio: numberOf(Opts.smallGlyphSizeRatio, Defaults.smallGlyphSizeRatio),
         smallGlyphWeight: numberOf(Opts.smallGlyphWeight, Defaults.smallGlyphWeight),
         maxGlyphsPerRun: numberOf(Opts.maxGlyphsPerRun, Defaults.maxGlyphsPerRun),
+        maxPageGlyphs: numberOf(Opts.maxPageGlyphs, Defaults.maxPageGlyphs),
         weights: {
             align:    numberOf(Weights.align,    Defaults.weights.align),
             flow:     numberOf(Weights.flow,     Defaults.weights.flow),
@@ -114,14 +116,22 @@ const glyphsOf = (Items, Styles, Opts) => {
     for(const Run of Runs) Total += Run.Chars;
     let Half = 0, Median = Sizes.length ? Sizes[Sizes.length - 1].Size : 0;
     for(const Entry of Sizes) { Half += Entry.Chars; if(Half * 2 >= Total) { Median = Entry.Size; break; } }
+    // A page is taken apart into a bounded number of glyphs. The bound is shared out between the runs by their number of characters
+    // (the longest runs give up the most), so the page and the body of its text are represented alike whatever its size.
+    const Counts = Runs.map(Run => Math.min(Run.Chars, Opts.maxGlyphsPerRun));
+    const Sum = Counts.reduce((Total, Count) => Total + Count, 0);
+    const Cap = Math.max(0, Math.floor(Opts.maxPageGlyphs));
+    const Ratio = (Sum > Cap && Cap > 0) ? Cap / Sum : 1;
     const Glyphs = [];
-    for(const Run of Runs) {
-        const Count = Math.max(1, Math.min(Run.Chars, Opts.maxGlyphsPerRun));
+    for(let Index = 0; Index < Runs.length; Index++) {
+        if(Cap > 0 && Glyphs.length >= Cap) break; // the page reached its bound: the rest of its items is not placed
+        const Run = Runs[Index];
+        const Count = Ratio < 1 ? Math.max(1, Math.floor(Counts[Index] * Ratio)) : Counts[Index];
         const Weight = Run.Chars / Count;
         // A glyph that is much smaller than the body of the text is ruby, furigana or an annotation: it must not decide anything.
         const Small = Median > 0 && Run.Size < Median * Opts.smallGlyphSizeRatio;
         const Chars = Weight * (Small ? Opts.smallGlyphWeight : 1);
-        for(let C = 0; C < Count; C++) {
+        for(let C = 0; C < Count && (Cap <= 0 || Glyphs.length < Cap); C++) {
             const Offset = Run.Step * C;
             Glyphs.push({
                 x: Run.Origin[0] + Run.Advance[0] * Offset,

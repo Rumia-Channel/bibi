@@ -112,9 +112,11 @@ I.Oven = { create: () => {
         update: (Tag, Biscuit) => {
             if(!Oven.Flame || !Biscuits.Tags.includes(Tag)) return;
             Biscuits.Tin[Tag].Portion.Stamp = Date.now();
-            return Biscuit && Object.keys(Biscuit).length ?
-                (Biscuits.Tin[Tag].Portion.Biscuit = Biscuit) && Oven.Spirit.setItem(   Biscuits.Tin[Tag].Label, JSON.stringify(Biscuits.Tin[Tag].Portion)) :
-                (Biscuits.Tin[Tag].Portion.Biscuit =      {}) && Oven.Spirit.removeItem(Biscuits.Tin[Tag].Label);
+            try { // Storage can refuse a write (QuotaExceededError) or be blocked: the in-memory Portion stays authoritative.
+                return Biscuit && Object.keys(Biscuit).length ?
+                    (Biscuits.Tin[Tag].Portion.Biscuit = Biscuit) && Oven.Spirit.setItem(   Biscuits.Tin[Tag].Label, JSON.stringify(Biscuits.Tin[Tag].Portion)) :
+                    (Biscuits.Tin[Tag].Portion.Biscuit =      {}) && Oven.Spirit.removeItem(Biscuits.Tin[Tag].Label);
+            } catch(Err) { return null; }
         },
         remember: (Tag, Key) => {
             if(!Oven.Flame || !Biscuits.Tags.includes(Tag)) return null;
@@ -175,21 +177,39 @@ I.ScrollObserver = { create: () => {
     const ScrollObserver = I.ScrollObserver = {
         History: [],
         Scrolling: 0,
+        // Scroll events arrive far more often than the page is painted: 'bibi:keeps-scrolling' / 'bibi:is-scrolling' are coalesced
+        // to one dispatch per frame. 'bibi:started-scrolling' stays immediate so the class change is applied before the paint.
+        FrameRequested: null,
+        KeepsScrolling: false,
+        dispatchScrollingEvents: (Continued) => { if(!ScrollObserver.Scrolling) return;
+            if(Continued) ScrollObserver.KeepsScrolling = true;
+            if(ScrollObserver.FrameRequested != null) return;
+            const dispatch = () => {
+                ScrollObserver.FrameRequested = null;
+                if(!ScrollObserver.Scrolling) { ScrollObserver.KeepsScrolling = false; return; }
+                if(ScrollObserver.KeepsScrolling) E.dispatch('bibi:keeps-scrolling');
+                ScrollObserver.KeepsScrolling = false;
+                E.dispatch('bibi:is-scrolling');
+            };
+            if(typeof requestAnimationFrame == 'function') ScrollObserver.FrameRequested = requestAnimationFrame(dispatch);
+            else dispatch();
+        },
         onScroll: (Eve) => { if(R.LayingOut || !L.Opened) return;
             clearTimeout(R.Timer_onScrollEnd);
-            if(!ScrollObserver.Scrolling) {
+            const Continued = !!ScrollObserver.Scrolling;
+            if(!Continued) {
+                ScrollObserver.Scrolling = 1;
                 O.HTML.classList.add('scrolling');
-                E.dispatch('bibi:started-scrolling');
-            } else {
-                E.dispatch('bibi:keeps-scrolling');
-            }
-            E.dispatch('bibi:is-scrolling');
-            if(++ScrollObserver.Scrolling == 33) {
+                E.dispatch('bibi:started-scrolling'); // immediate: the 'scrolling' class must be in effect for this frame
+            } else ScrollObserver.Scrolling++;
+            ScrollObserver.dispatchScrollingEvents(Continued);
+            if(ScrollObserver.Scrolling == 33) {
                 ScrollObserver.Scrolling = 1;
                 E.dispatch('bibi:scrolled');
             }
             R.Timer_onScrollEnd = setTimeout(() => {
                 ScrollObserver.Scrolling = 0;
+                ScrollObserver.KeepsScrolling = false;
                 O.HTML.classList.remove('scrolling');
                 E.dispatch('bibi:scrolled');
                 E.dispatch('bibi:stopped-scrolling');
@@ -198,7 +218,7 @@ I.ScrollObserver = { create: () => {
             if(ScrollObserver.History.length > 2) ScrollObserver.History.length = 2;
         },
         observe: () => {
-            R.Main.addEventListener('scroll', ScrollObserver.onScroll);
+            R.Main.addEventListener('scroll', ScrollObserver.onScroll, { passive: true });
         },
         breakCurrentScrolling: () => {
             try { R.Breaking = true; sML.Scroller.Scrolling.cancel(); setTimeout(() => R.Breaking = false, 333); } catch(Err) { R.Breaking = false; }
@@ -283,14 +303,18 @@ I.PageObserver = { create: () => {
         getCandidatePages: () => {
             const QSW = Math.ceil((R.Stage.Width - 1) / 4), QSH = Math.ceil((R.Stage.Height - 1) / 4), CheckRoute = [5, 6, 4, 2, 8]; // 4x4 matrix
             const CandidateParents = new Set();
-            for(let l = CheckRoute.length, i = 0; i < l; i++) {
-                const CheckPoint = CheckRoute[i], CPX = QSW * (CheckPoint % 3 || 3), CPY = QSH * Math.ceil(CheckPoint / 3); // console.log(CPX, CPY); ////////
-                O.HTML.classList.add('searching-page');
-                const Ele = document.elementFromPoint(CPX, CPY);
+            // The class is toggled once around the whole probing loop: toggling it per probe invalidated the styles of the whole document up to 5 times per scroll.
+            O.HTML.classList.add('searching-page');
+            try {
+                for(let i = 0; i < CheckRoute.length; i++) {
+                    const CheckPoint = CheckRoute[i], CPX = QSW * (CheckPoint % 3 || 3), CPY = QSH * Math.ceil(CheckPoint / 3); // console.log(CPX, CPY); ////////
+                    const Ele = document.elementFromPoint(CPX, CPY);
+                    if(!Ele) continue;
+                    if(Ele.IsPage) return [Ele];
+                    CandidateParents.add(Ele);
+                }
+            } finally {
                 O.HTML.classList.remove('searching-page');
-                if(!Ele) continue;
-                if(Ele.IsPage) return [Ele];
-                CandidateParents.add(Ele);
             }
             if(CandidateParents.size) {
                 const CandidateItems = new Set();
@@ -349,8 +373,12 @@ I.PageObserver = { create: () => {
             }
             return IntersectionStatus;
         },
+        // The classified elements are kept per class name: a change only touches the few elements that entered or left a class,
+        // instead of querying every page, item box and spread box of the book three times per scroll.
+        Classified: {},
         classify: () => {
-            const [Curr, Prev, Next] = ['current', 'prev-of-current', 'next-of-current'].map(CN => ({ ClassName: CN, PastElements: new Set(R.Main.Book.querySelectorAll('.' + CN)), NewElements: new Set() }));
+            const [Curr, Prev, Next] = ['current', 'prev-of-current', 'next-of-current'].map(CN => PageObserver.Classified[CN] = PageObserver.Classified[CN] || { ClassName: CN, PastElements: new Set(), NewElements: new Set() });
+            Curr.NewElements.clear(), Prev.NewElements.clear(), Next.NewElements.clear();
             PageObserver.Current.Pages.forEach(Page => { const Item = Page.Item, Spread = Page.Spread;
                 [                   Page,                     Item.Box,                       Spread.Box].forEach(Ele => Curr.NewElements.add(Ele));
                 [R.Pages[Page.Index - 1], R.Items[Item.Index - 1]?.Box, R.Spreads[Spread.Index - 1]?.Box].forEach(Ele => Prev.NewElements.add(Ele));
@@ -359,6 +387,7 @@ I.PageObserver = { create: () => {
             Curr.NewElements.forEach(Ele => Ele.classList.add(Curr.ClassName));
             [Prev, Next].forEach(PN => PN.NewElements.forEach(Ele => Ele && !Curr.NewElements.has(Ele) ? Ele.classList.add(PN.ClassName) : PN.NewElements.delete(Ele)));
             [Curr, Prev, Next].forEach(CPN => CPN.PastElements.forEach(Ele => CPN.NewElements.has(Ele) || Ele.classList.remove(CPN.ClassName)));
+            [Curr, Prev, Next].forEach(CPN => { const PastElements = CPN.PastElements; CPN.PastElements = CPN.NewElements, CPN.NewElements = PastElements, CPN.NewElements.clear(); });
         },
         observeCurrent: () => {
             E.bind(['bibi:changed-intersection', 'bibi:scrolled'], PageObserver.updateCurrent);
@@ -425,12 +454,57 @@ I.PageObserver = { create: () => {
 I.Turner = { create: () => {
     const Turner = I.Turner = {
         // TurningOrders: [], PastTurningOrdersString: '', ItemsNowTurning: [], TurningProcessID: '',
+        // Items that are turned up, ordered from the least recently used (first) to the most recently used (last).
+        // Untouched across create(): the items outlive a re-created Turner.
+        LiveItems: I.Turner?.LiveItems instanceof Set ? I.Turner.LiveItems : new Set(),
         getTurningOriginItem: (Dir = 1) => {
             const List = I.PageObserver.Current.List?.length ? I.PageObserver.Current.List : I.PageObserver.IntersectingPages?.length ? I.PageObserver.IntersectingPages : null;
             return List?.[Dir > 0 ? 0 : List.length - 1]?.Page?.Item || null;
         },
         filterOrders: (Orders) => Orders.map(Items => Items?.filter(Item => Item && Item.Turned != 'Up')).filter(Items => Items?.length),
         stringifyOrders: (Orders) => Orders.map(Items => Items ? Items.map(Item => Item ? Item.Index : '').join('+') : '').join('-'),
+        touchItem: (Item) => {
+            if(!Item) return false;
+            Turner.LiveItems.delete(Item);
+            Turner.LiveItems.add(Item);
+            try { PDF.touch?.(Item); } catch(Err) {}
+            return true;
+        },
+        // The items that must stay turned up: the whole opening and the preload targets (before their turned-up halves are filtered out),
+        // plus everything the page observer currently shows or intersects.
+        getKeepSet: (Orders) => {
+            const KeepSet = new Set();
+            Orders.forEach(Items => Items && Items.forEach(Item => Item && KeepSet.add(Item)));
+            [I.PageObserver?.Current?.Items, I.PageObserver?.IntersectingPages].forEach(Items => Items?.forEach(Thing => Thing && KeepSet.add(Thing.Item || Thing)));
+            return KeepSet;
+        },
+        getMaxLiveItems: (KeepSet) => {
+            const MaxLiveItems = (O.TouchOS || (typeof navigator != 'undefined' && navigator.deviceMemory > 0 && navigator.deviceMemory <= 4)) ? 8 : 14;
+            return Math.max(MaxLiveItems, KeepSet.size);
+        },
+        isEvictable: (Item) => !!(Item && Item.Loaded && Item.Turned == 'Up' && !Item.TurningUp && !Item.BibiDonationDonor && !Item.BibiHasAdoptedPictures &&
+            (Item.Type == 'PDF' || B.Type == 'ImageZIP' || (S['allow-placeholders'] && Item.AllowPlaceholder))),
+        touchKeepSet: (KeepSet) => KeepSet.forEach(Item => { if(Item?.Loaded) Turner.touchItem(Item); }),
+        evictItems: (KeepSet) => {
+            const MaxLiveItems = Turner.getMaxLiveItems(KeepSet);
+            // Kept items count against the budget, which is raised to KeepSet.size when the window itself is larger.
+            let EvictableCount = 0;
+            for(const Item of [...Turner.LiveItems]) {
+                if(!Item || !Item.Loaded || Item.Turned != 'Up') { Turner.LiveItems.delete(Item); continue; } // an item released outside Turner leaves no stale LRU entry
+                if(Turner.isEvictable(Item)) EvictableCount++;
+            }
+            let Evicted = 0;
+            for(const Item of [...Turner.LiveItems]) {
+                if(EvictableCount <= MaxLiveItems) break;
+                if(KeepSet.has(Item) || !Turner.isEvictable(Item)) continue;
+                Turner.LiveItems.delete(Item);
+                EvictableCount--;
+                O.log('I.Turner.evictItems > evict:', Item.Index);
+                Turner.turnItem(Item, false); // the cache also recognizes the freed rasterized page (R.PDFEvicted)
+                Evicted++;
+            }
+            return Evicted;
+        },
         turnItems: (Opt = {}) => {
             if(R.DoNotTurn || (!S['allow-placeholders'] && !R.HasPDFItems && B.Type != 'ImageZIP')) return;
             if(R.PDFEvicted) { R.PDFEvicted = false, Turner.PastTurningOrdersString = ''; } // a rasterized page was freed: its item must be turned up again
@@ -453,22 +527,31 @@ I.Turner = { create: () => {
                 [Dir, Dir * -1].forEach(Distance => { const Item = R.Items[i + Distance]; if(Item && Item != PItem) NewOrders.push([Item]); });
                 [2,          3].forEach(Distance => { const Item = R.Items[i + Distance]; if(Item                 ) NewOrders.push([Item]); });
             }
-            NewOrders = Turner.filterOrders(NewOrders);
-            const NewOrdersString = Turner.stringifyOrders(NewOrders);
-            if(!NewOrders.length || NewOrdersString === Turner.PastTurningOrdersString) return;
+            const KeepSet = Turner.getKeepSet(NewOrders); // before filtering: a cached half of an opening is kept, not evicted and turned up again
+            const FilteredOrders = Turner.filterOrders(NewOrders), NewOrdersString = Turner.stringifyOrders(FilteredOrders);
+            Turner.touchKeepSet(KeepSet); // loaded items enter/move in the LRU even when their opening was loaded before Turner saw it
+            Turner.evictItems(KeepSet);
+            if(!FilteredOrders.length || NewOrdersString === Turner.PastTurningOrdersString) return;
+            NewOrders = FilteredOrders;
             const ProcessID = Turner.TurningProcessID = O.id(); //// Set after ^
             /* ==== */ O.log('I.Turner.turnItems > NewOrders:', NewOrders.map(Items => Items.map(Item => Item.Index).join(',')));
             Turner.TurningOrders = NewOrders, Turner.PastTurningOrdersString = NewOrdersString;
             if(Turner.ItemsNowTurning) Turner.ItemsNowTurning.forEach(Item => Item.Turned != 'Up' && !Turner.TurningOrders[0].includes(Item) && Turner.turnItem(Item, false));
             (function turn() {
                 const Items = Turner.ItemsNowTurning = Turner.TurningOrders.shift();
-                if(Items) Promise.all(Items.map(Item => Turner.turnItem(Item, true))).then(() => ProcessID == Turner.TurningProcessID && turn());
+                if(Items) Promise.all(Items.map(Item => Turner.turnItem(Item, true))).then(() => {
+                    if(ProcessID != Turner.TurningProcessID) return;
+                    Turner.evictItems(KeepSet); // the items just turned up count against the budget before the next batch starts
+                    turn();
+                });
             })();
         },
         turnItem: async (Item, Up) => {
             if(R.DoNotTurn || !Item || (!S['allow-placeholders'] && Item.Type != 'PDF' && B.Type != 'ImageZIP') || Item.TurningUp === (Up = !!Up)) return;
             Item.TurningUp = Up;
             const ProcessID = Item.TurningProcessID = O.id();
+            // Interrupt an obsolete PDF preload immediately so it frees the render slot before awaiting Item.Turning.
+            if(!Up && Item.Type == 'PDF') PDF.release(Item);
             await Promise.resolve(Item.Turning);
             return Item.Turning = Promise.resolve().then(() => {
                 if(Up || !O.RangeLoader) return;
@@ -479,7 +562,11 @@ I.Turner = { create: () => {
                 () => R.layOutItem(Item),
                 () => R.layOutSpread(Item.Spread, { Makeover: true })
             )).catch(() => {}).then(() => {
-                delete Item.TurningUp;
+                if(ProcessID == Item.TurningProcessID) { // a newer turn owns the state of the item now: leave its flag and LRU entry alone
+                    if(Item.Turned == 'Up')      Turner.touchItem(Item);
+                    else if(Item.Turned == 'Down') Turner.LiveItems.delete(Item);
+                    delete Item.TurningUp;
+                }
                 return Item;
             });
         },
@@ -509,16 +596,36 @@ I.ResizeObserver = { create: () => {
             };
             clearTimeout(ResizeObserver.Timer_onResizeEnd);
             ResizeObserver.Timer_onResizeEnd = setTimeout(() => {
-                if(R.LayingOut) { ResizeObserver.PendingEvent = Eve; return; }
-                R.layOutBook({
-                    Reset: true,
-                    Destination: ResizeObserver.TargetAfterResizing
-                }).then(() => {
+                if(R.LayingOut) { ResizeObserver.PendingEvent = Eve; ResizeObserver.onResizeAborted(); return; }
+                let Layout;
+                try {
+                    Layout = R.layOutBook({
+                        Reset: true,
+                        Destination: ResizeObserver.TargetAfterResizing
+                    });
+                } catch(Err) { Layout = Promise.reject(Err); }
+                Promise.resolve(Layout).then(() => {
                     ResizeObserver.onResizeEnd(Eve);
                     ResizeObserver.Resizing = false;
                     ResizeObserver.TargetAfterResizing = null;
+                }).catch(Err => {
+                    // A rejected layout must not leave the reader hidden and busy for good.
+                    O.log('I.ResizeObserver > layOutBook rejected:', Err);
+                    if(R.LayingOut) ResizeObserver.PendingEvent = Eve; // 'bibi:laid-out' re-queues it
+                    else ResizeObserver.onResizeEnd(Eve);
+                    ResizeObserver.Resizing  = false;
+                    ResizeObserver.TargetAfterResizing = null;
                 });
             }, O.TouchOS ? 999 : 333);
+        },
+        // The resize was not performed (the book is laying out): release the state it set, the queued event re-runs it later.
+        onResizeAborted: () => {
+            clearTimeout(ResizeObserver.Timer_onResizeEnd);
+            ResizeObserver.Resizing = false;
+            ResizeObserver.TargetAfterResizing = null;
+            O.HTML.classList.remove('resizing');
+            O.HTML.classList.remove('busy');
+            O.Busy = false;
         },
         onResizeStart: (Eve) => {
             E.dispatch('bibi:is-going-to:resize', Eve);
@@ -536,7 +643,10 @@ I.ResizeObserver = { create: () => {
             //////// R.Main.addEventListener('scroll', I.ScrollObserver.onScroll);
             // I.ScrollObserver.onScroll();
         },
+        Listeners: new Set(),
         addEventListener: (fn) => {
+            if(!fn || ResizeObserver.Listeners.has(fn)) return; // the same listener must not be stacked on every 'bibi:opened'
+            ResizeObserver.Listeners.add(fn);
             screen.orientation?.addEventListener ? screen.orientation.addEventListener('change', fn) : window.addEventListener('orientationchange', fn);
             window.addEventListener('resize', fn);
             window.visualViewport?.addEventListener('resize', fn);
@@ -899,6 +1009,7 @@ I.FlickObserver = { create: () => {
                 }});
             } else /*if(S.RVM == 'paged' || S.RVM == 'horizontal' && Par.Vector.Axis == 'Y' || S.RVM == 'vertical' && Par.Vector.Axis == 'X')*/ {
                 // Paged || Scrolling && Orthogonal
+                if(!Par.OriginList?.length) return Promise.resolve(); // nothing was under the pointer: there is no page to flick from
                 const PageIndex = (Dist > 0 ? Par.OriginList.slice(-1)[0].Page.Index : Par.OriginList[0].Page.Index);
                 return R.focusOn({ Page: R.Pages[PageIndex + Dist] || R.Pages[PageIndex] }, { Duration: !I.isScrollable() ? 0 : I.draggable() || S.RVM != 'paged' ? 123 : 0 });
             } /*else {
@@ -2930,7 +3041,8 @@ I.History = {
         if(I.History.List.length <= 1) return Promise.reject();
         I.History.List.pop();
         I.History.update();
-        return R.focusOn(R.getPage(I.History.List.slice(-1)[0]), { Duration: 0 });
+        const Prev = I.History.List.slice(-1)[0]; if(!Prev) return Promise.reject(); // a list trimmed elsewhere may leave no landing point
+        return R.focusOn(R.getPage(Prev), { Duration: 0 });
     }
 };
 
@@ -3059,8 +3171,14 @@ I.Slider = { create: () => {
                 case 'horizontal': Slider.Thumb.style.top  = '', Slider.RailProgress.style.height = ''; break;
                 case   'vertical': Slider.Thumb.style.left = '', Slider.RailProgress.style.width  = ''; break;
             }
-            Slider.Thumb.style[C.A_OOBL_l] = (MainScrollBefore / Slider.MainLength * 100) + '%';
-            Slider.RailProgress.style[C.A_SIZE_l] = Slider.getRailProgressLength(O.getElementCoord(Slider.Thumb)[C.A_AXIS_L] - Slider.RailGroove.Before) / Slider.RailGroove.Length * 100 + '%';
+            const Ratio = Slider.MainLength ? MainScrollBefore / Slider.MainLength : 0;
+            Slider.Thumb.style[C.A_OOBL_l] = (Ratio * 100) + '%';
+            // The thumb's position in the groove is derived from measurements cached by resetUISize(), not read back from
+            // the layout: reading it here forced a synchronous layout on every scroll frame. The offset written above is physical
+            // in both reading directions; getRailProgressLength() mirrors the progress itself for RTL.
+            if(!(Slider.RailGroove.Length > 0) || !(Slider.Edgebar.Length > 0)) { Slider.RailProgress.style[C.A_SIZE_l] = ''; return; } // not measured yet: progress() runs again once the slider is opened
+            const ThumbBeforeInRailGroove = Slider.Edgebar.Before + Slider.Edgebar.Length * Ratio - Slider.RailGroove.Before;
+            Slider.RailProgress.style[C.A_SIZE_l] = Slider.getRailProgressLength(ThumbBeforeInRailGroove) / Slider.RailGroove.Length * 100 + '%';
         },
         getRailProgressLength: (_) => (Slider.getRailProgressLength = Slider.RailProgressMode == 'center' ? // switch and define at the first call.
             (ThumbBeforeInRailGroove) => S.ARD != 'rtl' ? ThumbBeforeInRailGroove + Slider.Thumb.Length / 2 : Slider.RailGroove.Length - (ThumbBeforeInRailGroove + Slider.Thumb.Length / 2) :
@@ -3161,6 +3279,7 @@ I.BookmarkManager = { create: () => { if(!S['use-bookmarks']) return;
                 E.add('bibi:realized-oven', () => {
                     BookmarkManager.load();
                     BookmarkManager.Subpanel.Opener.ButtonGroup.style.display = '';
+                    BookmarkManager.Subpanel.updateBookmarks();
                 });
             }
             BookmarkManager.load();
@@ -3256,7 +3375,7 @@ I.BookmarkManager = { create: () => { if(!S['use-bookmarks']) return;
                         const Remover = Button.appendChild(sML.create('span', { className: 'bibi-remove-bookmark', title: 'しおりを削除' }));
                         I.setFeedback(Remover, { StopPropagation: true });
                         E.add(Remover, 'bibi:singletapped', () => Button.remove());
-                        Remover.addEventListener(E['pointer-over'], Eve => Eve.stopPropagation());
+                        if(E['pointerover']) Remover.addEventListener(E['pointerover'], Eve => Eve.stopPropagation());
                         if(Bmk.IsHot) {
                             delete Bmk.IsHot;
                             I.setUIState(Button, 'active'); setTimeout(() => I.setUIState(Button, ExistingBookmarks.includes(Bmk) ? 'disabled' : 'default'), 234);
@@ -3270,11 +3389,8 @@ I.BookmarkManager = { create: () => { if(!S['use-bookmarks']) return;
                 }
                 BookmarkManager.Bookmarks = UpdatedBookmarks;
             } else {
-                if(S['use-bookmark-ui']) {
-                    if(!L.Opened) BookmarkManager.Subpanel.Opener.ButtonGroup.style.display = 'none';
-                    E.add('bibi:quenched-oven', () => BookmarkManager.Subpanel.Opener.ButtonGroup.style.display = 'none');
-                    E.add('bibi:realized-oven', () => BookmarkManager.Subpanel.Opener.ButtonGroup.style.display = '');
-                }
+                if(S['use-bookmark-ui'] && !L.Opened) BookmarkManager.Subpanel.Opener.ButtonGroup.style.display = 'none';
+                // The oven listeners are registered once by initialize(): update() runs on every scroll.
             }
             if(S['use-bookmark-ui']) {
                 if(BookmarkManager.Bookmarks.length < S['max-bookmarks']) {
@@ -3506,7 +3622,21 @@ I.RangeFinder = { create: () => {
             let Edges = [{}, {}];
             if(TNode.nodeType == 3) {
                 const StartOffset = !Reversing ? TText.indexOf(Str) : TText.lastIndexOf(Str);
-                const EdgePrototype = { Container: TNode, Content: Str, Offsets: [StartOffset, StartOffset + StrL] };
+                let OrigStart = StartOffset, OrigEnd = StartOffset + StrL;
+                const OrigText = TNode.textContent;
+                // Case folding can change UTF-16 length (e.g. U+0130 'İ' -> 'i\u0307'): map flat indices back to exact original offsets.
+                if(OrigText.length !== TText.length) {
+                    const FlatToOrig = [];
+                    for(let k = 0; k < OrigText.length; k++) {
+                        const Piece = this._flatten(OrigText[k], Opt);
+                        for(let p = 0; p < Piece.length; p++) FlatToOrig.push(k);
+                    }
+                    FlatToOrig.push(OrigText.length);
+                    OrigStart = FlatToOrig[StartOffset] !== undefined ? FlatToOrig[StartOffset] : OrigText.length;
+                    OrigEnd = FlatToOrig[StartOffset + StrL] !== undefined ? FlatToOrig[StartOffset + StrL] : OrigText.length;
+                    if(OrigEnd <= OrigStart && OrigStart < OrigText.length) OrigEnd = OrigStart + 1;
+                }
+                const EdgePrototype = { Container: TNode, Content: OrigText.slice(OrigStart, OrigEnd) || Str, Offsets: [OrigStart, OrigEnd] };
                 return Edges.map(Edge => Object.assign(Edge, EdgePrototype));
             } else {
                 const CTexts = [];
@@ -3545,9 +3675,15 @@ I.RangeFinder = { create: () => {
                 const RTCs = MBody.querySelectorAll('rtc'   ), RTCsL = RTCs.length;  if(RTCsL) for(let i = 0; i < RTCsL; i++) { RTCs[i].innerHTML = ''; } // - for Rubies: 1/2 // ^ for Images: 1/2
                 const RTPs = MBody.querySelectorAll('rt, rp'), RTPsL = RTPs.length;  if(RTPsL) for(let i = 0; i < RTPsL; i++) { RTPs[i].innerHTML = ''; } // - for Rubies: 2/2
                 const DistilledDocText = this._compress(MBody.textContent, { ConvertBreaksTo: '⏎' }), DistilledSStrL = this._compress(SStr).length;
-                let Edges; while(Edges = this._find(MBody, SStr, SearchOptions)) {
+                const consumeMarkers = (Edges) => Edges.forEach(Edge => Edge.Container.textContent = Edge.Container.textContent.replace(/\u{10FFFF}/gu, '​'));
+                let Edges, GuardCount = 0;
+                const MaxMatches = Math.max(256, (MBody.textContent ? MBody.textContent.length : 0) + 16);
+                while(++GuardCount <= MaxMatches && (Edges = this._find(MBody, SStr, SearchOptions))) {
+                    // A clamped or otherwise odd match can re-find text that already carries the marker: it is consumed here so the loop terminates.
+                    if(Edges.some(Edge => Edge.Container.textContent.includes('\u{10FFFF}'))) { consumeMarkers(Edges); continue; }
+                    const BeforeTexts = Edges.map(Edge => Edge.Container.textContent);
                     const Range = Doc.createRange();
-                    let Replaced = null;
+                    let Replaced = null, StartEdgeSet = false, EndEdgeSet = false;
                     Edges.forEach((Edge, Edge_i) => {
                         let MContainer = Edge.Container, Offsets = Edge.Offsets, CText = MContainer.textContent;
                         if(MContainer != Replaced) (Replaced = MContainer).textContent = CText.substring(0, Offsets[0]) + Edge.Content.replace(/(.|\s)/g, '􏿿') + CText.substring(Offsets[1]); // to: U+10FFFF (PRIVATE USE AREA)
@@ -3575,11 +3711,18 @@ I.RangeFinder = { create: () => {
                             _Node = PEle;
                         }
                         let Container = Doc.body; NodeSteps.forEach(NStep => Container = Container.childNodes[NStep]);
+                        // Case folding can change the length of a match (e.g. U+0130 folds to two code units): an offset found in the
+                        // folded text may lie past the Text node it is applied to. Clamp it to the node; element offsets are child indexes.
+                        const IsTextNode = Container && Container.nodeType == 3;
+                        const ContainerLength = IsTextNode ? Container.length : Container && Container.childNodes ? Container.childNodes.length : NaN;
+                        if(!(ContainerLength >= 0)) return;
+                        const Start = sML.limitMinMax(Offsets[0], 0, ContainerLength), End = sML.limitMinMax(Offsets[1], 0, ContainerLength);
                         switch(Edge_i) {
-                            case 0: Range.setStart(Container, Offsets[0]); break;
-                            case 1:   Range.setEnd(Container, Offsets[1]); break;
+                            case 0: Range.setStart(Container, Start), StartEdgeSet = true; break;
+                            case 1: Range.setEnd(Container, End),     EndEdgeSet   = true; break;
                         }
                     });
+                    if(!StartEdgeSet || !EndEdgeSet || Range.collapsed) { consumeMarkers(Edges); continue; } // the clamped edges canceled this match: it is not reported as an empty range
                     const ResultText_Start = this._compress(MBody.textContent, { ConvertBreaksTo: '⏎' }).indexOf('􏿿');
                     let   TextAround_Start = Math.max(ResultText_Start -  9, 0);
                     const TextAround_End   = Math.min(TextAround_Start + 69, DistilledDocText.length);
@@ -3599,20 +3742,47 @@ I.RangeFinder = { create: () => {
                         ],
                         focus: () => this.Search.Results
                     });
-                    Edges.forEach(Edge => Edge.Container.textContent = Edge.Container.textContent.replace(/􏿿/g, '​')); // from: U+10FFFF (PRIVATE USE AREA) / to: U+200B (ZERO WIDTH SPACE)
+                    consumeMarkers(Edges); // from: U+10FFFF (PRIVATE USE AREA) / to: U+200B (ZERO WIDTH SPACE)
+                    if(Edges.every((Edge, idx) => Edge.Container.textContent === BeforeTexts[idx])) break;
                 }
                 resolve();
             }))).then(() => SearchResults.sort((_A, _B) => _A.Range.compareBoundaryPoints(Range.START_TO_START, _B.Range) || _A.Range.compareBoundaryPoints(Range.END_TO_END, _B.Range)));
         },
-        searchFromBook: function(SearchStrings, SearchOptions) {
+        searchFromBook: function(SearchStrings, SearchOptions, Generation) {
             SearchStrings = SearchStrings.Formatted || SearchStrings;
-            const SearchResults = [];
-            return Promise.all(
-                R.Items.map((Item, i) => Item.Loaded
-                    ? this.searchFromDocument(Item.contentDocument, SearchStrings, SearchOptions).then(ItemSearchResults => SearchResults[i] = ItemSearchResults)
-                    : this.searchFromUnrenderedItem(Item, SearchStrings, SearchOptions).then(ItemSearchResults => SearchResults[i] = ItemSearchResults)
-                )
-            )   .then(() => SearchResults.flat().filter(SRes => !!SRes).map((SRes, i) => (SRes.Item = SRes.Item || SRes.Document.body.Item, SRes.IndexInItem = SRes.Index, SRes.Index = i, SRes)));
+            const SearchResults = [], Items = R.Items, GenerationIsStale = () => Generation !== undefined && Generation !== (this.SearchGeneration || 0);
+            if(!Items.length) return Promise.resolve([]);
+            // Unrendered PDF pages are read through their extracted text one at a time in a bounded pool: a book of hundreds of
+            // pages must not open hundreds of concurrent text extractions. Rendered pages are searched one by one with a yield
+            // between them so that a newer query (or the reader itself) is not blocked behind a long search.
+            const Limit = Math.max(1, this.SearchConcurrency || 4), Pending = [];
+            let Next = 0;
+            const run = async () => {
+                for(;;) {
+                    if(GenerationIsStale()) return;
+                    const i = Next++; if(i >= Items.length) return;
+                    const Item = Items[i];
+                    const ItemSearchResults = Item.Loaded
+                        ? await this.searchFromDocument(Item.contentDocument, SearchStrings, SearchOptions)
+                        : await this.searchFromUnrenderedItem(Item, SearchStrings, SearchOptions);
+                    if(GenerationIsStale()) return;
+                    SearchResults[i] = ItemSearchResults;
+                    if(Item.Loaded) await this.yieldTask(); // let a pending newer query and the events of the reader run
+                }
+            };
+            for(let i = 0; i < Math.min(Limit, Items.length); i++) Pending.push(run());
+            return Promise.all(Pending).then(() => GenerationIsStale() ? null : SearchResults.flat().filter(SRes => !!SRes && this.isValidSearchResultRange(SRes.Range)).map((SRes, i) => (SRes.Item = SRes.Item || SRes.Document.body.Item, SRes.IndexInItem = SRes.Index, SRes.Index = i, SRes)));
+        },
+        // A PDF result has its range only after its page is rendered: a null range is valid and is resolved on focus.
+        // An empty or inverted range (a case-folding offset that the clamping could not keep) is not a match.
+        isValidSearchResultRange: function(Range) {
+            if(!Range) return true;
+            try { return !Range.collapsed && Range.startContainer && Range.endContainer; } catch(Err) { return false; }
+        },
+        yieldTask: function() {
+            try { if(globalThis.scheduler?.yield) return globalThis.scheduler.yield(); } catch(Err) {} // scheduler.yield(): the task keeps its priority in the browser's scheduler
+            if(typeof setTimeout == 'function') return new Promise(resolve => setTimeout(resolve, 0));
+            return Promise.resolve();
         },
         // A PDF page that has not been rendered yet is searched through its extracted text: the page is not rasterized for it.
         // The result becomes focusable when it is selected: then the page is rendered and the text is found in it.
@@ -3662,18 +3832,32 @@ I.RangeFinder = { create: () => {
             this.searching(false);
             const NewSearch = this.newSearch(SearchStrings, SearchOptions_BehaviorOptions), SearchStringsF = NewSearch.Strings.Formatted;
             const BehaviorOptions = { Focus: true }; for(const k in BehaviorOptions) if(SearchOptions_BehaviorOptions[k] !== undefined) BehaviorOptions[k] = SearchOptions_BehaviorOptions[k];
-            return new Promise((resolve, reject) => {
-                if(!SearchStringsF.length) return this.resetSearch() && reject();
+            // Every search takes a generation: a result that comes back after a newer query (or after the search is cleared) is discarded.
+            const Generation = this.SearchGeneration = (this.SearchGeneration || 0) + 1, IsCurrent = () => Generation === (this.SearchGeneration || 0);
+            const finishRunning = () => { if(this.SearchRunningGeneration == Generation) this.SearchRunningGeneration = 0; };
+            const collect = () => new Promise((resolve, reject) => {
+                if(!SearchStringsF.length) return this.resetSearch(), reject(new Error('empty search'));
                 E.dispatch('bibi:is-going-to:search', NewSearch);
-                if(this.isSameSearch(NewSearch, this.Search)) return this.updateSearch({ Strings: NewSearch.Strings, Options: NewSearch.Options }) && resolve();
+                if(this.isSameSearch(NewSearch, this.Search) && !this.SearchRunningGeneration) return this.updateSearch({ Strings: NewSearch.Strings, Options: NewSearch.Options }) && resolve();
                 this.updateSearch({ Strings: NewSearch.Strings, Options: NewSearch.Options, Results: [] });
                 const Times = SearchStringsF[0].length == 1 ? [0, 99] : [99, 0];
                 this.searching(true, Times[0]);
-                setTimeout(() => this.searchFromBook(NewSearch.Strings, NewSearch.Options).then(SearchResults => {
-                    this.updateSearch({ Results: SearchResults });
-                    resolve();
-                }), Times[1]);
-            })  .then(() => {
+                this.SearchRunningGeneration = Generation;
+                setTimeout(() => {
+                    if(!IsCurrent()) return reject(new Error('superseded')); // superseded before it started
+                    Promise.resolve().then(() => this.searchFromBook(NewSearch.Strings, NewSearch.Options, Generation)).then(SearchResults => {
+                        if(!IsCurrent() || !SearchResults) return reject(new Error('superseded')); // a newer query, or the cleared search, owns the results now
+                        this.updateSearch({ Results: SearchResults });
+                        finishRunning();
+                        resolve();
+                    }, Err => {
+                        finishRunning();
+                        reject(Err instanceof Error ? Err : new Error(String(Err || 'search failed'))); // an inner failure settles the outer promise instead of being lost
+                    });
+                }, Times[1]);
+            });
+            return collect().then(() => {
+                    if(!IsCurrent()) throw new Error('superseded'); // a superseded search never touches the reader (no focus jump, no events, no busy state)
                     const SearchResults = this.Search.Results;
                     if(SearchResults.length) switch(BehaviorOptions.Focus) {
                         case true: case 'auto'        : return this.autofocusOnTheSearchResult();
@@ -3689,15 +3873,29 @@ I.RangeFinder = { create: () => {
                     }
                     return Promise.resolve();
                 })
-                .then(() => E.dispatch('bibi:searched', this.Search))
-                .catch(() => Promise.resolve())
-                .then(() => this.searching(false) || this.Search);
+                .then(() => { if(!IsCurrent()) throw new Error('superseded');
+                    E.dispatch('bibi:searched', this.Search);
+                    this.searching(false);
+                    return this.Search;
+                })
+                .catch(Err => {
+                    const Reason = Err instanceof Error ? Err : new Error(String(Err || 'search failed'));
+                    finishRunning();
+                    if(IsCurrent()) this.searching(false); // a current failed search releases the busy state; a superseded one belongs to the newer search/reset
+                    return Promise.reject(Reason); // the caller of a failed or a superseded search learns about it
+                });
         },
         initializeSearch: function() {
             if(!this.Search) this.Search = {};
             Object.assign(this.Search, { Strings: [], Options: {}, Results: [] });
         },
+        // Bumped by every search and by every cleared search: an asynchronous result of an older generation is dropped.
+        SearchGeneration: 0,
+        SearchRunningGeneration: 0,
         resetSearch: function(Updates) {
+            this.SearchGeneration = (this.SearchGeneration || 0) + 1; // in-flight searches of the query being cleared are now stale
+            this.SearchRunningGeneration = 0;
+            this.searching(false); // no newer search owns the busy state of the search cleared here
             this.initializeSearch();
             this.removeAllPaints();
             return this.updateSearch(Updates);
@@ -3765,13 +3963,15 @@ I.RangeFinder = { create: () => {
         // A PDF result has no range until its page is rendered: the page is rendered when the result is selected.
         // A range of a page that has been rendered again belongs to a document that is gone: it is resolved again.
         focusOnSearchResult: async function(SearchResult) {
+            const Generation = this.SearchGeneration || 0;
             const Item = SearchResult.Item;
             const Stale = !SearchResult.Range || (Item && Item.Loaded && SearchResult.Range.startContainer && SearchResult.Range.startContainer.ownerDocument !== Item.contentDocument);
             if(Stale && SearchResult.PDFPageNo) {
                 const Range = await this.resolvePDFSearchResult(SearchResult);
-                if(!Range) return Promise.resolve();
+                if(Generation !== (this.SearchGeneration || 0) || !Range) return Promise.resolve();
                 SearchResult.Range = Range;
             }
+            if(Generation !== (this.SearchGeneration || 0)) return Promise.resolve();
             return this.focusOn(SearchResult.Range);
         },
         changeSearchResultFocusBy: function(Dist) {      /**/ if(!Number.isInteger(Dist) || !Dist) return Promise.resolve();
@@ -3989,7 +4189,8 @@ I.RangeFinder = { create: () => {
                         resolve();
                     }, 777);
                 }),
-                submit: (Alt) => this.search(FormInput.value.split('<OR>'), { Focus: Alt ? 'auto-reverse' : 'auto' })
+                // A superseded or failed search rejects: the newer one reports the outcome, so the rejection is consumed here.
+                submit: (Alt) => { const Running = this.search(FormInput.value.split('<OR>'), { Focus: Alt ? 'auto-reverse' : 'auto' }); Running?.catch?.(() => {}); return Running; }
             });
             ['click', 'touchstart', 'touchmove', 'touchend', 'pointerdown', 'pointermove', 'pointerup', 'mousedown', 'mousemove', 'mouseup', 'keydown', 'keypress', 'keyup', 'wheel', 'mousewheel'].forEach(_ => UI.addEventListener(_, E.stopPropagation));
             ['autocapitalize', 'autocomplete', 'autocorrect'].forEach(_ => FormInput.setAttribute(_, 'off'));
@@ -4105,9 +4306,6 @@ I.Arrows = { create: () => { if(!S['use-arrows']) return I.Arrows = null;
                 Arrows.ForwardO =                                 sML.create('div', { className: 'bibi-arrow', Labels: { default: { default: `Forward`, ja: `進む` } }, Distance:  1 })
             ]).forEach(Arrow => {
                 I.setFeedback(Arrow);
-                const FunctionsToBeCanceled = [Arrow.showHelp, Arrow.hideHelp, Arrow.BibiTapObserver.onTap];
-                if(!O.TouchOS) FunctionsToBeCanceled.push(Arrow.BibiHoverObserver.onHover, Arrow.BibiHoverObserver.onUnHover);
-                FunctionsToBeCanceled.forEach(f2BC => f2BC = () => {});
             });
             if(S['indicate-orthogonal-arrows-if-necessary']) [Arrows.BackO, Arrows.ForwardO].forEach(OArrow => Arrows.appendChild(OArrow));
             Arrows.Back.Pair = Arrows.Forward,   Arrows.Back.Alt = Arrows.BackO;
@@ -4154,7 +4352,10 @@ I.Arrows = { create: () => { if(!S['use-arrows']) return I.Arrows = null;
         return E.dispatch(Distance < 0 ? Arrows.Back : Arrows.Forward, 'bibi:singletapped');
     });
     E.add('bibi:opened',       () => setTimeout(() => { Arrows.update(); Arrows.toggleState(); Arrows.navigate(); }, 123));
-    E.add('bibi:scrolled',     () => setTimeout(() => {                  Arrows.toggleState();                    },   0));
+    E.add('bibi:scrolled',     () => { // coalesced: a scroll can dispatch 'bibi:scrolled' 33 times per second and more
+        if(Arrows.Timer_toggleState != null) return;
+        Arrows.Timer_toggleState = setTimeout(() => { Arrows.Timer_toggleState = null; Arrows.toggleState(); }, 0);
+    });
     E.add('bibi:changed-view', () => setTimeout(() => { Arrows.update(); Arrows.toggleState(); Arrows.navigate(); },   0));
     E.dispatch('bibi:created-arrows');
      // Optimize to Scrollbar Size

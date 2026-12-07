@@ -83,14 +83,27 @@ E.aBCD = (Eve) => { // add Bibi's Collections of Data (formerly: add Bibi-Coord/
         return Coord;
     };
 
+    // pointermove calls this for every move: body bounds and the current page list change only on layout or resize, so both are cached and the pair scan reruns only when its input does.
+    E.aBCD.BodyBounds = null;
+    E.aBCD.PairScan = { Pages: null, Paired: false };
+    E.aBCD.invalidateBodyBounds = () => { E.aBCD.BodyBounds = null; };
     E.aBCD.getDivision = Coord => {
-        const Bounds = O.Body.getBoundingClientRect();
-        const Paired = R.Current?.Pages.some(Page =>
-            Page.Spread.PaneWidthFactor == 0.5 ||
-            Page.Item.Spreaded && (Page.Item.SpreadPair || Page.Item.Reflowable && !Page.Item.OnlySingleSVG && !Page.Item.OnlySingleImg && Page.Item['rendition:page-spread'] != 'center')
-        );
+        let Bounds = E.aBCD.BodyBounds;
+        if(!Bounds || !(Bounds.width > 0 && Bounds.height > 0)) Bounds = E.aBCD.BodyBounds = O.Body.getBoundingClientRect();
+        const Pages = R.Current?.Pages;
+        let Paired = E.aBCD.PairScan.Paired;
+        if(E.aBCD.PairScan.Pages !== Pages) { // Current.Pages is republished (a new array) whenever the current list actually changes
+            Paired = !!(Pages && Pages.some(Page =>
+                Page.Spread.PaneWidthFactor == 0.5 ||
+                Page.Item.Spreaded && (Page.Item.SpreadPair || Page.Item.Reflowable && !Page.Item.OnlySingleSVG && !Page.Item.OnlySingleImg && Page.Item['rendition:page-spread'] != 'center')
+            ));
+            E.aBCD.PairScan.Pages = Pages;
+            E.aBCD.PairScan.Paired = Paired;
+        }
         return getPageTapDivision({ X: Coord.X - Bounds.left, Y: Coord.Y - Bounds.top }, Bounds.width, Bounds.height, Bounds.width / (Paired ? 2 : 1), S['flipper-width']);
     };
+    if(typeof window != 'undefined' && typeof window.addEventListener == 'function') window.addEventListener('resize', E.aBCD.invalidateBodyBounds);
+    if(typeof document != 'undefined' && typeof document.addEventListener == 'function') ['bibi:laid-out', 'bibi:resized', 'bibi:opened'].forEach(Type => document.addEventListener(Type, E.aBCD.invalidateBodyBounds)); // bibi events are non-bubbling CustomEvents dispatched on document: window never sees them
 
 
 

@@ -101,7 +101,8 @@ S.update = (Settings) => {
     if(typeof Settings == 'object') for(const Property in Settings) if(typeof S[Property] != 'function') S[Property] = Settings[Property];
     S['book-rendition-layout'] = B.Package.Metadata['rendition:layout'];
     S['book-writing-mode'] = B.WritingMode;
-    S['allow-placeholders'] = (S['allow-placeholders'] && B.ExtractionPolicy != 'at-once') ? true : false;
+    // A placeholder stands in for a file that can be extracted later: a file kept in the archive of an at-once book can be.
+    S['allow-placeholders'] = (S['allow-placeholders'] && (B.ExtractionPolicy != 'at-once' || !!B.Archive)) ? true : false;
     if(S.FontFamilyStyleIndex) sML.deleteCSSRule(S.FontFamilyStyleIndex);
     if(S['ui-font-family']) S.FontFamilyStyleIndex = sML.appendCSSRule('html', 'font-family: ' + S['ui-font-family'] + ' !important;');
     S['page-progression-direction'] = B.PPD;
