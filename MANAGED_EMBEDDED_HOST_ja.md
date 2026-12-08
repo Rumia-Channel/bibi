@@ -1,4 +1,4 @@
-# Managed Embedded：ホスト接続仕様（Bibi 2.3.9）
+# Managed Embedded：ホスト接続仕様（Bibi 2.4.0）
 
 ## 1. 目的・責任の境界
 
@@ -359,4 +359,4 @@ Playwright WebKit は実際の Safari/iPadOS PWA ではない。実機がない�
 
 Dantalian 担当の作業：ManagedEmbeddedBibiAdapter、ReaderController 登録と競合制御、SPA の `/reader/` 導線、書籍解決、サイズ/履歴/戻る、永続 AudioRuntime との統合、preset/importer/`bibi.lock.json` 更新、Native/Worker/PWA 実機統合テスト。この Bibi 対応完了と Dantalian 本体の統合完了は別。
 
-新バージョンは **2.3.9**。固定情報は配布の build-manifest と実際のコミットから取得し、`bun.lock` / LICENSE のハッシュは Git の正規 blob から SHA-256 を計算する。Node **24.22.2** / Bun **1.4.2** が Dantalian の固定ツールチェーン。ローカル build/ZIP だけではリリース済みにならない。リリース依頼時は develop → master の `--no-ff` 統合、注釈付き v2.3.9 タグ、CI 成功と ZIP 付き GitHub Release を別途完了させる。既存タグを上書きしない。
+新バージョンは **2.4.0**。固定情報は配布の build-manifest と実際のコミットから取得し、`bun.lock` / LICENSE のハッシュは Git の正規 blob から SHA-256 を計算する。Node **24.22.2** / Bun **1.4.2** が Dantalian の固定ツールチェーン。ローカル build/ZIP だけではリリース済みにならない。リリース依頼時は develop → master の `--no-ff` 統合、注釈付き v2.4.0 タグ、CI 成功と ZIP 付き GitHub Release を別途完了させる。既存タグを上書きしない。

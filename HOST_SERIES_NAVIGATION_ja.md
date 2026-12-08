@@ -6,7 +6,7 @@ Bibi **2.2.2** と Dantalian **0.1.19** の実装・API・受け入れ仕様。D
 
 対象は Dantalian が採用している **standalone の Bibi 専用ページ**。一般用途と iframe 埋め込みには巻間移動・戻るの UI や通信を追加しない。他サイトでも、自サイトと同一 origin の Bibi を明示設定し、以下のナビゲーション API を提供すれば利用できる。
 
-2.3.9 以降の **Managed Embedded** は例外として、trusted preset と同一 Origin 親ホストとのハンドシェイクを条件に同じナビゲーション API を利用できる。遷移実行は親ホストへ委譲する。一般 Embedded / Jo の制限は維持する。接続・セッション・終了処理は [MANAGED_EMBEDDED_HOST_ja.md](MANAGED_EMBEDDED_HOST_ja.md) を参照。
+2.4.0 以降の **Managed Embedded** は例外として、trusted preset と同一 Origin 親ホストとのハンドシェイクを条件に同じナビゲーション API を利用できる。遷移実行は親ホストへ委譲する。一般 Embedded / Jo の制限は維持する。接続・セッション・終了処理は [MANAGED_EMBEDDED_HOST_ja.md](MANAGED_EMBEDDED_HOST_ja.md) を参照。
 
 ## 1. ユーザー操作
 
