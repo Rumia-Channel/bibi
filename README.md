@@ -22,6 +22,16 @@ And you can embed it in other webpages (like YouTube videos).
 
 
 
+### v2.3.9
+
+* Added opt-in Managed Embedded reading for trusted same-origin hosts. EPUB, PDF and image ZIP reading runs in an independent iframe without replacing the host document or its audio player.
+* Reused the schemaVersion 1 reading-position API for managed state/position notifications, identity-checked restore and close preparation. Series/back navigation is delegated to the host rather than navigating the iframe.
+* Kept ordinary embedding and Jo unchanged. Managed sessions require a document-pinned preset and a validated handshake; query parameters alone cannot enable them.
+* Added the host client `bibi/and/managed-host.mjs` and [Japanese integration contract](MANAGED_EMBEDDED_HOST_ja.md), including lifecycle, security, iPad PWA and audio limitations.
+
+The reader and `zzz` packages are versioned `2.3.9`; `bun run archive` generates `Bibi-v2.3.9.zip`.
+
+
 ### v2.3.8
 
 * Reworked manga, fixed-layout EPUB, and PDF memory management for memory-constrained devices such as iPad: `at-once` archive extraction now retains raw zip entries lazily instead of eagerly decoding every page into memory/Blob URLs up front, and `on-the-fly` extraction avoids loading unused entries, adds bounded blob/archive caches, and tears down worker/stream state on book unload or error.

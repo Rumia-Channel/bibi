@@ -8,9 +8,13 @@ Bibi.x({
 
 })(() => {
 
+    // The managed host owns its audio session; even NoSleep's hidden video can claim it.
+    let Disposed = false;
+
     const Lamp = I.Desk.Lamp = {
         KeepUntilAfter: 0,
         update: (KeepUntilAfter) => {
+            if(Disposed || Bibi.API?.getState?.()?.closing === true || Bibi.ManagedHost?.getState?.()?.candidate === true) KeepUntilAfter = 0;
             if(!Number.isFinite(KeepUntilAfter)) KeepUntilAfter = Lamp.KeepUntilAfter;
             Lamp.KeepUntilAfter = KeepUntilAfter;
             clearTimeout(Lamp.Timer_fuel);
@@ -34,5 +38,7 @@ Bibi.x({
         keep: (KeepUntilAfter) => Lamp.update(KeepUntilAfter),
         release: () => Lamp.update(0)
     };
+
+    E.add('bibi:closing-managed-host', () => { Disposed = true; Lamp.release(); });
 
 });

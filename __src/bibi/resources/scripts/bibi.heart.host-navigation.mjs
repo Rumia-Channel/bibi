@@ -1,11 +1,12 @@
 import { Bibi, O, R, I, P, S, C, E } from './bibi.heart.context.mjs';
 import { getHostNavigationConfig, validateHostNavigation } from './bibi.heart.host-navigation.protocol.mjs';
+import { sanitizeDiagnosticMessage } from './bibi.heart.managed-host.protocol.mjs';
 
 const failure = (code, message) => Object.assign(new Error(message), { code });
-let Config = null, Context = null, Refresh = null, Navigating = false, Boundary = null, ErrorState = null;
+let Config = null, Context = null, Refresh = null, Navigating = false, Boundary = null, ErrorState = null, Managed = false;
 let Page = null, Heading = null, Description = null, Action = null, Hint = null, ErrorBox = null, ReturnButton = null;
 let Observed = null, SavedBook = null, Touch = null, LastWheel = 0, PointerSuppressedUntil = 0, NavigationGeneration = 0;
-let RefreshController = null, RefreshGeneration = 0;
+let RefreshController = null, RefreshGeneration = 0, NavigationEmitted = false, Closed = false;
 const HandledKeys = new Set();
 const control = target => !!target?.closest?.('button,input,textarea,select,[contenteditable="true"],.bibi-button,#bibi-menu,#bibi-panel,.bibi-subpanel');
 const interactive = target => control(target) || !!target?.closest?.('a');
@@ -13,10 +14,10 @@ const KeyDirections = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'top', 
 function isolateButton(Button) {
     for(const Type of ['keydown', 'keyup', 'pointerdown', 'pointerup', 'touchstart', 'touchend', 'wheel']) Button.addEventListener(Type, Event => Event.stopPropagation());
 }
-const ready = () => !!Config && !!Bibi.API?.getState().operable;
+const ready = () => !Closed && !!Config && !!Bibi.API?.getState().operable;
 const operable = () => ready() && !I.OpenedSubpanel && I.Panel?.UIState !== 'active';
-const errorData = error => ({ code: error?.code || 'REQUEST_FAILED', message: error?.message || String(error) });
-const getState = () => ({ enabled: !!Config, loading: !!Refresh, navigating: Navigating, visibleBoundary: Boundary, error: ErrorState ? { ...ErrorState } : null });
+const errorData = error => ({ code: error?.code || 'REQUEST_FAILED', message: sanitizeDiagnosticMessage(error?.message || String(error), 'The navigation request failed.') });
+const getState = () => ({ enabled: !!Config && !Closed, loading: !!Refresh, navigating: Navigating, visibleBoundary: Boundary, error: ErrorState ? { ...ErrorState } : null });
 const neighbor = () => Context?.[Boundary === 'head' ? 'previous' : 'next'];
 const notify = () => {
     if(!Config) return;
@@ -58,6 +59,7 @@ function ensureReturnButton() {
 }
 
 async function refresh() {
+    if(Closed || Bibi.API.getState().closing) throw failure('READER_DISPOSED', 'The reader is closing.');
     if(!Config) throw failure('HOST_NAVIGATION_DISABLED', 'Host navigation is not enabled on this site.');
     if(Refresh) return Refresh;
     const Identity = Bibi.API.getState();
@@ -94,6 +96,7 @@ async function refresh() {
 
 async function navigate(Kind) {
     if((Kind === 'return' ? !ready() : !operable()) || Navigating) return;
+    if(Bibi.API.getState().closing) return;
     Navigating = true;
     const Generation = ++NavigationGeneration;
     let Leaving = false;
@@ -106,16 +109,36 @@ async function navigate(Kind) {
         if(Generation !== NavigationGeneration) return;
         const Target = Kind === 'return' ? null : Data[Kind];
         if(Target && Target.status !== 'ready') throw failure('BOOK_UNAVAILABLE', Target.status === 'missing-file' ? '隣接巻には EPUB が登録されていません。' : '隣接巻は対応する EPUB ではありません。');
-        window.location.replace(Target ? Target.href : Data.returnTo.href);
-        Leaving = true;
+        // Navigation Executor: Standalone は自分で遷移し、Managed Embedded では検証済みの遷移先を
+        // ホストへ委譲する。Bibi は親ホストや iframe の URL を直接変更しない。
+        if(Managed) {
+            NavigationEmitted = true;
+            await executeManagedNavigation(Kind, Target, Data);
+            if(Generation !== NavigationGeneration) return;
+            Leaving = true; // Accepted remains locked until the host removes the iframe.
+        } else {
+            window.location.replace(Target ? Target.href : Data.returnTo.href);
+            Leaving = true;
+        }
     } catch(Error) {
         if(Generation === NavigationGeneration) ErrorState = errorData(Error);
     } finally {
         if(Generation === NavigationGeneration) {
-            if(!Leaving) Navigating = false;
+            if(!Leaving) { Navigating = false; NavigationEmitted = false; }
             notify();
         }
     }
+}
+
+// Managed Embedded の遷移実行。要求をホストへ送り、受理・拒否・タイムアウトを待つ。
+// 拒否・タイムアウトでは現在の本を維持し、エラーを表示する。
+function executeManagedNavigation(Kind, Target, Data) {
+    return Bibi.ManagedHost.navigate({
+        kind: Kind,
+        destination: Target ? Target.href : Data.returnTo.href,
+        targetIdentity: Target ? { bookKey: Target.bookKey, contentHash: Target.contentHash, title: Target.title } : null,
+        returnTo: Data.returnTo.href
+    });
 }
 
 function isBoundary(Distance) {
@@ -145,6 +168,7 @@ const nearEdge = Distance => {
 };
 
 function hide() {
+    if(NavigationEmitted && !Closed) return;
     if(!Boundary && !Navigating) return;
     ++NavigationGeneration;
     if(Navigating) {
@@ -164,6 +188,19 @@ function hide() {
         SavedBook = null;
     }
     O.HTML.classList.remove('host-navigation-page-visible');
+    notify();
+}
+
+function close() {
+    if(Closed) return;
+    Closed = true;
+    NavigationEmitted = false;
+    ++RefreshGeneration;
+    RefreshController?.abort();
+    Refresh = RefreshController = null;
+    hide();
+    ++NavigationGeneration;
+    Navigating = false;
     notify();
 }
 
@@ -272,14 +309,23 @@ function onTouchEnd(Event) {
     PointerSuppressedUntil = performance.now() + 400;
 }
 function observe(Doc) {
-    if(!Config || !Doc || Observed.has(Doc)) return;
+    if(Closed || !Config || !Doc || Observed.has(Doc)) return;
     Observed.add(Doc);
     const Target = Doc.defaultView || Doc;
     for(const [Type, Listener] of [['wheel', onWheel], ['keydown', onKeyDown], ['keyup', onKeyUp], ['touchstart', onTouchStart], ['touchmove', onTouchMove], ['touchend', onTouchEnd]]) Target.addEventListener(Type, Listener, { capture: true, passive: false });
 }
-function start() {
+async function start() {
     if(Config) return;
-    Config = getHostNavigationConfig(P, window.location.origin, O.Embedded || window.parent !== window, Bibi.HostNavigationPresetTrusted);
+    // Managed Embedded 候補 (preset 有効かつ埋め込み) では、ホストナビゲーションの有効化判定が
+    // ハンドシェイク結果に依存するため、確立・拒否・タイムアウトのいずれかまで待つ。
+    let ManagedHostConnected = false;
+    if(S['use-managed-host'] && (O.Embedded || window.parent !== window) && Bibi.ManagedHost) {
+        ManagedHostConnected = await Bibi.ManagedHost.Ready;
+    }
+    if(Closed || Bibi.API.getState().closing) return;
+    Managed = ManagedHostConnected === true;
+    const ManagedNavigation = Managed && Bibi.ManagedHost.getState().capabilities?.navigation === true;
+    Config = getHostNavigationConfig(P, window.location.origin, O.Embedded || window.parent !== window, Bibi.PresetTrusted, ManagedNavigation);
     if(!Config) return;
     Observed = new WeakSet();
     ErrorBox = O.Body.appendChild(document.createElement('p'));
@@ -291,7 +337,7 @@ function start() {
     refresh().catch(() => {});
 }
 
-Bibi.HostNavigation = { getState, refresh, canHandle: Distance => operable() && (!!Boundary || isBoundary(Distance)), advance, hide };
+Bibi.HostNavigation = { getState, refresh, canHandle: Distance => operable() && (!!Boundary || isBoundary(Distance)), advance, hide, close };
 document.addEventListener('bibi:started', () => queueMicrotask(start));
 document.addEventListener('bibi:loaded-item', Event => observe(Event.detail?.contentDocument));
 for(const Type of ['bibi:is-going-to:resize', 'bibi:is-going-to:lay-out', 'bibi:focused-on', 'bibi:changes-view']) document.addEventListener(Type, hide);
