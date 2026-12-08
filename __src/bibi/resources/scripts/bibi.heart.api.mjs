@@ -1,23 +1,35 @@
 import { Bibi, R, I, S, O, M } from './bibi.heart.context.mjs';
 import { B } from './bibi.heart.book.mjs';
+import { createClosePreparation, sanitizeDiagnosticMessage } from './bibi.heart.managed-host.protocol.mjs';
 
 const SessionId = crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), Byte => Byte.toString(16).padStart(2, '0')).join('');
-let Status = 'loading', LoadError = null, Restoring = false, PositionTimer = null, LastPosition = '', LastState = '';
+let Status = 'loading', LoadError = null, Restoring = false, Closing = false, PositionTimer = null, LastPosition = '', LastState = '', FinalPosition = null;
 const fail = (Code, Message) => Object.assign(new Error(Message), { code: Code });
-const errorData = Error => ({ code: Error?.code || 'REQUEST_FAILED', message: Error?.message || String(Error) });
+const errorData = Error => ({ code: Error?.code || 'REQUEST_FAILED', message: sanitizeDiagnosticMessage(Error?.message || String(Error), 'The reader request failed.') });
 const identity = () => ({ schemaVersion: 1, sessionId: SessionId, bookKey: S['book-key'] || B.ID || '', contentHash: S['content-hash'] || '' });
+const visible = () => {
+    if(!O.Embedded) return true;
+    if(window.innerWidth <= 0 || window.innerHeight <= 0) return false;
+    // 同一 Origin ホストでは frameElement が見える (同一 Origin 限定は Managed の前提)。display:none の iframe は
+    // Chromium で innerWidth が 0 にならないため、要素側の矩形まで見ないと hidden レイアウトを検出できない。
+    const Frame = window.frameElement;
+    if(Frame) { const Rect = Frame.getBoundingClientRect(); if(Rect.width <= 0 || Rect.height <= 0) return false; }
+    return true;
+};
 const getState = () => {
-    const Available = Status === 'ready' && !Restoring && !R.LayingOut && !R.Moving && !O.Busy;
+    const Available = Status === 'ready' && !Closing && !Restoring && !R.LayingOut && !R.Moving && !O.Busy && visible();
     const Page = Available ? R.getPage() : null;
     return {
         ...identity(), status: Status,
         operable: !!Page?.isConnected && R.hasLocationDocument(Page.Item),
-        error: LoadError, initialRestore: Bibi.InitialRestore || null
+        error: LoadError, initialRestore: Bibi.InitialRestore || null, closing: Closing
     };
 };
+const assertMutable = () => { if(Closing) throw fail('READER_DISPOSED', 'The reader is closing.'); };
 const assertReady = () => {
     if(Status !== 'ready') throw fail(Status === 'error' ? 'LOAD_FAILED' : 'NOT_READY', LoadError?.message || 'The book is not ready.');
     if(Restoring || R.LayingOut || R.Moving || O.Busy) throw fail('BUSY', 'The reader is changing its layout or position.');
+    if(!visible()) throw fail('NOT_READY', 'The reader viewport is hidden.');
 };
 const assertIdentity = Expected => {
     if(!Expected || typeof Expected !== 'object' || Array.isArray(Expected) || typeof Expected.bookKey !== 'string' || typeof Expected.contentHash !== 'string') throw fail('INVALID_IDENTITY', 'Expected identity must contain bookKey and contentHash strings.');
@@ -25,6 +37,10 @@ const assertIdentity = Expected => {
     if(Expected.bookKey !== Current.bookKey || Expected.contentHash !== Current.contentHash) throw fail('IDENTITY_MISMATCH', 'The position belongs to a different book or file revision.');
 };
 const getPosition = () => {
+    if(Closing) {
+        if(!FinalPosition) throw fail('NOT_READY', 'No stable reading position was available before close.');
+        return structuredClone(FinalPosition);
+    }
     assertReady();
     const Location = R.getLocation();
     const Progress = R.getReadingProgress(Location);
@@ -60,9 +76,12 @@ const publishPosition = () => {
     LastPosition = Signature;
     publish({ type: 'bibi:position-changed', position: Position });
 };
-const settlePosition = () => { clearTimeout(PositionTimer); PositionTimer = setTimeout(publishPosition, 0); };
+const settlePosition = () => {
+    clearTimeout(PositionTimer);
+    if(!Closing) PositionTimer = setTimeout(publishPosition, 0);
+};
 const restorePosition = async (Location, ExpectedIdentity) => {
-    assertReady();
+    assertMutable(); assertReady();
     if(ExpectedIdentity !== undefined) assertIdentity(ExpectedIdentity);
     Restoring = true; publishState();
     try {
@@ -71,17 +90,38 @@ const restorePosition = async (Location, ExpectedIdentity) => {
             await I.Turner.turnItem(Item, true);
             await Item.Turning;
         }
+        assertMutable();
         const Destination = R.resolveLocation(Location);
         const Reached = await R.focusOn(Destination, { Distilled: true, Duration: 0 });
+        assertMutable();
         if(!Reached) throw fail('RESTORE_FAILED', 'The reader could not reach the requested position.');
         Restoring = false;
         return { requestedLocation: { ...Location }, position: getPosition() };
     } finally { Restoring = false; publishState(); settlePosition(); }
 };
+const runClose = createClosePreparation({
+    capturePosition: () => {
+        const Stable = getState().operable;
+        // Never derive a new Automark from in-layout or hidden/zero-size geometry.
+        FinalPosition = Stable ? getPosition() : LastPosition ? JSON.parse(LastPosition) : null;
+        return { position: FinalPosition, stable: Stable };
+    },
+    flushPosition: publishPosition,
+    savePosition: () => { if(S['resume-from-last-position']) I.PageObserver.automark(); },
+    stopOperations: () => {
+        Closing = true;
+        clearTimeout(PositionTimer); PositionTimer = null;
+        Bibi.HostNavigation.close();
+        Bibi.ManagedHost.close();
+    },
+    publishState
+});
+const prepareClose = () => Promise.resolve(runClose());
+const refreshHostNavigation = () => { assertMutable(); return Bibi.HostNavigation.refresh(); };
 Bibi.API = Object.freeze({
-    schemaVersion: 1, getState, getPosition, restorePosition,
+    schemaVersion: 1, getState, getPosition, restorePosition, prepareClose,
     getHostNavigationState: () => Bibi.HostNavigation.getState(),
-    refreshHostNavigation: () => Bibi.HostNavigation.refresh(),
+    refreshHostNavigation,
     subscribe: (Type, Listener) => {
         if(!['bibi:state-changed', 'bibi:position-changed', 'bibi:host-navigation-changed'].includes(Type) || typeof Listener !== 'function') throw new TypeError('Use a public reader event and a listener.');
         const Handler = Event => Listener(Event.detail);
@@ -101,7 +141,8 @@ M.handleAPIRequest = async Request => {
             case 'getPosition': Response.result = getPosition(); break;
             case 'restorePosition': Response.result = await restorePosition(Request.params?.location, Request.params?.identity); break;
             case 'getHostNavigationState': Response.result = Bibi.HostNavigation.getState(); break;
-            case 'refreshHostNavigation': Response.result = await Bibi.HostNavigation.refresh(); break;
+            case 'refreshHostNavigation': Response.result = await refreshHostNavigation(); break;
+            case 'prepareClose': Response.result = await prepareClose(); break;
             default: throw fail('UNKNOWN_METHOD', 'The API method is not supported.');
         }
         Response.ok = true;

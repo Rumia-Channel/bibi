@@ -1,8 +1,8 @@
 const failure = (code, message) => Object.assign(new Error(message), { code });
 const isObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
 
-export function getHostNavigationConfig(preset, origin, embedded, trustedPreset) {
-    if(!trustedPreset || embedded || preset['use-host-navigation'] !== true || !/^https?:\/\//.test(origin)) return null;
+export function getHostNavigationConfig(preset, origin, embedded, trustedPreset, managed = false) {
+    if(!trustedPreset || (embedded && managed !== true) || preset['use-host-navigation'] !== true || !/^https?:\/\//.test(origin)) return null;
     const endpoint = preset['host-navigation-api'], paths = preset['host-navigation-paths'];
     if(typeof endpoint !== 'string' || !endpoint.startsWith('/') || endpoint.startsWith('//') || /[\\\u0000-\u001f\u007f]/.test(endpoint) || !Array.isArray(paths) || !paths.length) return null;
     const url = new URL(endpoint, origin);

@@ -59,7 +59,16 @@ I.TapSlop = 10; // px: pointer-jitter budget shared by tap tolerance and flick m
 
 // iPad PWA touch origins can be clipped while pointerup reports the real landscape coordinate.
 // In paged view, let WebKit recognize clicks instead of inferring taps or swipes from that delta.
-I.usesNativeReaderClicks = () => !!(sML.OS.iPadOS && sML.UA.WebKit && S.RVM == 'paged' && (navigator.standalone || matchMedia('(display-mode: standalone)').matches));
+// A managed host can be the installed PWA: its validated handshake hint counts as standalone; it never overrides the iPadOS/WebKit/paged gating.
+I.usesNativeReaderClicks = () => !!(sML.OS.iPadOS && sML.UA.WebKit && S.RVM == 'paged' && (navigator.standalone || matchMedia('(display-mode: standalone)').matches || inManagedHostStandalonePWA()));
+
+const inManagedHostStandalonePWA = () => {
+    const State = Bibi.ManagedHost?.getState?.();
+    return State?.connected === true && State.environment?.standalonePWA === true;
+};
+
+let ClosingManagedHost = false;
+I.isClosing = () => ClosingManagedHost || Bibi.API?.getState?.()?.closing === true;
 
 
 
@@ -584,81 +593,125 @@ I.Turner = { create: () => {
 
 
 I.ResizeObserver = { create: () => {
+    let Timer = null, PendingEvent = null, InFlight = false, OwnsBusy = false;
+    let AppliedSize = null, StableTarget = null, Target = null, WasHidden = false;
+
+    const getLayoutSize = () => {
+        const Viewport = window.visualViewport;
+        if(window.innerWidth <= 0 || window.innerHeight <= 0 || (Viewport && (Viewport.width <= 0 || Viewport.height <= 0))) return null;
+        // Chromium keeps a display:none iframe's innerWidth nonzero; only the frame element's rect exposes hidden state (same-origin gives frameElement).
+        const Frame = window.frameElement;
+        if(Frame) { const Rect = Frame.getBoundingClientRect(); if(Rect.width <= 0 || Rect.height <= 0) return null; }
+        const Width = O.Body.clientWidth;
+        // Match the inputs to resetStage; a nonzero but stale visualViewport width is not a layout width.
+        return Width > 0 ? { Width, Height: Viewport?.scale === 1 ? Math.min(window.innerHeight, Viewport.height) : window.innerHeight } : null;
+    };
+    const getTarget = () => R.getElement() || R.getPage()?.Item;
+    const rememberTarget = () => {
+        if(L.Opened && !I.isClosing() && !R.LayingOut && !InFlight && !ResizeObserver.Resizing && !WasHidden && getLayoutSize()) {
+            StableTarget = getTarget() || StableTarget;
+        }
+    };
+    const isApplied = Size => !WasHidden && Size.Width === AppliedSize?.Width && Size.Height === AppliedSize.Height;
+    const finish = () => {
+        clearTimeout(Timer);
+        Timer = null;
+        if(!ResizeObserver.Resizing) return;
+        ResizeObserver.Resizing = false;
+        O.HTML.classList.remove('resizing');
+        if(OwnsBusy && !R.LayingOut) {
+            O.Busy = false;
+            O.HTML.classList.remove('busy');
+        }
+        OwnsBusy = false;
+    };
+    const hide = () => {
+        // Zero geometry cannot replace the last visible target, even when no debounce was pending.
+        WasHidden = true;
+        Target ||= StableTarget;
+        PendingEvent = null;
+        if(!InFlight) finish();
+    };
+    const stop = () => {
+        PendingEvent = Target = StableTarget = null;
+        finish();
+    };
+    const reflow = async () => {
+        Timer = null;
+        if(I.isClosing()) return stop();
+        if(R.LayingOut) return finish(); // drain the latest pending event after the other layout
+        const Size = getLayoutSize();
+        if(!Size) return hide();
+        const Eve = PendingEvent;
+        PendingEvent = null;
+        if(isApplied(Size)) { Target = null; return finish(); }
+
+        const Restoring = WasHidden;
+        WasHidden = false;
+        InFlight = true;
+        try {
+            await R.layOutBook({ Reset: true, Destination: Target });
+            AppliedSize = Size;
+        } catch(Err) {
+            O.log('I.ResizeObserver > layOutBook rejected:', Err);
+            AppliedSize = null;
+            WasHidden ||= Restoring;
+            if(R.LayingOut) PendingEvent ??= Eve;
+        } finally {
+            InFlight = false;
+            finish();
+        }
+        if(I.isClosing()) return stop();
+        if(!getLayoutSize()) return hide();
+        if(!WasHidden && !R.LayingOut) Target = null;
+        if(AppliedSize && !WasHidden) E.dispatch('bibi:resized', Eve);
+        if(PendingEvent && !R.LayingOut) ResizeObserver.onResize(PendingEvent);
+    };
+
     const ResizeObserver = I.ResizeObserver = {
         Resizing: false,
-        TargetPageAfterResizing: null,
-        onResize: (Eve) => {
+        onResize: Eve => {
+            if(I.isClosing()) return stop();
             if(!L.Opened) return;
-            if(R.LayingOut) { ResizeObserver.PendingEvent = Eve; return; }
+            const Size = getLayoutSize();
+            if(!Size) return hide();
+            PendingEvent = Eve;
+            if(InFlight) return;
+            if(R.LayingOut) return finish();
+            if(isApplied(Size)) { PendingEvent = Target = null; return finish(); }
+
+            Target ||= getTarget() || StableTarget;
             if(!ResizeObserver.Resizing) {
-                ResizeObserver.TargetAfterResizing = R.getElement();
-                ResizeObserver.onResizeStart(Eve);
-            };
-            clearTimeout(ResizeObserver.Timer_onResizeEnd);
-            ResizeObserver.Timer_onResizeEnd = setTimeout(() => {
-                if(R.LayingOut) { ResizeObserver.PendingEvent = Eve; ResizeObserver.onResizeAborted(); return; }
-                let Layout;
-                try {
-                    Layout = R.layOutBook({
-                        Reset: true,
-                        Destination: ResizeObserver.TargetAfterResizing
-                    });
-                } catch(Err) { Layout = Promise.reject(Err); }
-                Promise.resolve(Layout).then(() => {
-                    ResizeObserver.onResizeEnd(Eve);
-                    ResizeObserver.Resizing = false;
-                    ResizeObserver.TargetAfterResizing = null;
-                }).catch(Err => {
-                    // A rejected layout must not leave the reader hidden and busy for good.
-                    O.log('I.ResizeObserver > layOutBook rejected:', Err);
-                    if(R.LayingOut) ResizeObserver.PendingEvent = Eve; // 'bibi:laid-out' re-queues it
-                    else ResizeObserver.onResizeEnd(Eve);
-                    ResizeObserver.Resizing  = false;
-                    ResizeObserver.TargetAfterResizing = null;
-                });
-            }, O.TouchOS ? 999 : 333);
-        },
-        // The resize was not performed (the book is laying out): release the state it set, the queued event re-runs it later.
-        onResizeAborted: () => {
-            clearTimeout(ResizeObserver.Timer_onResizeEnd);
-            ResizeObserver.Resizing = false;
-            ResizeObserver.TargetAfterResizing = null;
-            O.HTML.classList.remove('resizing');
-            O.HTML.classList.remove('busy');
-            O.Busy = false;
-        },
-        onResizeStart: (Eve) => {
-            E.dispatch('bibi:is-going-to:resize', Eve);
-            ResizeObserver.Resizing = true;
-            //////// R.Main.removeEventListener('scroll', I.ScrollObserver.onScroll);
-            O.Busy = true;
-            O.HTML.classList.add('busy');
-            O.HTML.classList.add('resizing');
-        },
-        onResizeEnd: (Eve) => {
-            E.dispatch('bibi:resized', Eve);
-            O.HTML.classList.remove('resizing');
-            O.HTML.classList.remove('busy');
-            O.Busy = false;
-            //////// R.Main.addEventListener('scroll', I.ScrollObserver.onScroll);
-            // I.ScrollObserver.onScroll();
+                ResizeObserver.Resizing = true;
+                OwnsBusy = !O.Busy;
+                O.Busy = true;
+                O.HTML.classList.add('busy', 'resizing');
+                E.dispatch('bibi:is-going-to:resize', Eve);
+                if(I.isClosing()) return stop();
+            }
+            clearTimeout(Timer);
+            Timer = setTimeout(reflow, O.TouchOS ? 999 : 333);
         },
         Listeners: new Set(),
-        addEventListener: (fn) => {
-            if(!fn || ResizeObserver.Listeners.has(fn)) return; // the same listener must not be stacked on every 'bibi:opened'
+        addEventListener: fn => {
+            if(!fn || ResizeObserver.Listeners.has(fn)) return;
             ResizeObserver.Listeners.add(fn);
-            screen.orientation?.addEventListener ? screen.orientation.addEventListener('change', fn) : window.addEventListener('orientationchange', fn);
-            window.addEventListener('resize', fn);
-            window.visualViewport?.addEventListener('resize', fn);
+            // The loading-time height reset also participates in the resize lifecycle.
+            const listener = fn === ResizeObserver.onResize ? fn : Eve => {
+                if(!I.isClosing() && getLayoutSize()) fn(Eve);
+            };
+            screen.orientation?.addEventListener ? screen.orientation.addEventListener('change', listener) : window.addEventListener('orientationchange', listener);
+            window.addEventListener('resize', listener);
+            window.visualViewport?.addEventListener('resize', listener);
         }
     };
     E.bind('bibi:opened', () => ResizeObserver.addEventListener(ResizeObserver.onResize));
+    E.add(['bibi:started', 'bibi:focused-on', 'bibi:stopped-scrolling', 'bibi:resized'], rememberTarget);
+    E.add('bibi:closing-managed-host', stop);
     E.add('bibi:laid-out', () => {
-        if(!ResizeObserver.PendingEvent) return;
-        const Eve = ResizeObserver.PendingEvent;
-        ResizeObserver.PendingEvent = null;
-        // Let the current resize finish restoring its position before measuring again.
-        setTimeout(() => ResizeObserver.onResize(Eve), 0);
+        if(InFlight) return;
+        if(PendingEvent) ResizeObserver.onResize(PendingEvent);
+        else rememberTarget();
     });
     if(sML.UA.WebKit) {
         window.addEventListener('pageshow', ResizeObserver.onResize);
@@ -672,6 +725,17 @@ I.ResizeObserver = { create: () => {
 
 I.TouchObserver = { create: () => {
     const TimeLimit = { D2U: 300, U2D: 300 };
+    // Install the capture gate only at teardown, including in item documents whose native links bypass tap recognition.
+    const blockInput = Eve => { Eve.preventDefault(); Eve.stopImmediatePropagation(); };
+    const suspendInput = HTML => E.add(HTML.ownerDocument, [
+        'click', 'auxclick', 'keydown', 'keyup', 'keypress', 'wheel',
+        'pointerdown', 'pointermove', 'pointerup', 'mousedown', 'mousemove', 'mouseup', 'touchstart', 'touchmove', 'touchend'
+    ], blockInput, E.CPO_100);
+    E.add('bibi:closing-managed-host', () => {
+        ClosingManagedHost = true;
+        suspendInput(O.HTML);
+        R.Items.forEach(Item => { if(Item.HTML) suspendInput(Item.HTML); });
+    });
     const TouchObserver = I.TouchObserver = {
         observeElementHover: (Ele) => {
             if(!Ele.BibiHoverObserver) {
@@ -721,6 +785,8 @@ I.TouchObserver = { create: () => {
                     care: Opt.PreventDefault ? (Opt.StopPropagation ? _ => _.preventDefault() || _.stopPropagation() : _ => _.preventDefault()) : (Opt.StopPropagation ? _ => _.stopPropagation() : () => {}),
                     onPointerDown: function(BibiEvent) {
                         delete this.NativeTapBibiEvent;
+                        // Invariant: closing lets no new reader input start, whatever the document (main or an item iframe) it came from.
+                        if(I.isClosing()) { this.NativeClick = false; delete this.TapLandingBibiEvent; return; }
                         this.NativeClick = IsHTML && I.usesNativeReaderClicks() && BibiEvent.pointerType == 'touch';
                         if(this.NativeClick && BibiEvent.isPrimary === false) { delete this.TapLandingBibiEvent; return; }
                         if((typeof BibiEvent.buttons == 'number' && BibiEvent.buttons !== 1) || BibiEvent.ctrlKey) return;
@@ -741,6 +807,7 @@ I.TouchObserver = { create: () => {
                         }
                     },
                     onPointerUp: function(BibiEvent) {
+                        if(I.isClosing()) { delete this.TapLandingBibiEvent; return; }
                         this.care(BibiEvent);
                         const Landing = this.TapLandingBibiEvent;
                         if(!Landing) return;
@@ -759,6 +826,7 @@ I.TouchObserver = { create: () => {
                         delete this.TapLandingBibiEvent;
                         delete this.NativeTapBibiEvent;
                         if(!this.NativeClick || !I.usesNativeReaderClicks() || !Landing || !Released || Eve.defaultPrevented || !Eve.detail) return;
+                        if(I.isClosing()) return;
                         if(O.isPointableContent(Eve.target) || I.RangeFinder.Selecting || !Ele.ownerDocument.getSelection()?.isCollapsed) return;
                         const BibiEvent = E.aBCD(Eve);
                         BibiEvent.Coord = Released.Coord;
@@ -766,6 +834,7 @@ I.TouchObserver = { create: () => {
                         this.recognizeTap(BibiEvent, Landing);
                     },
                     recognizeTap: function(BibiEvent, Landing) {
+                        if(I.isClosing()) return;
                         const TapAccumulation = !this.TapFloatingBibiEvent ? [] : [...this.TapFloatingBibiEvent.TapAccumulation];
                         TapAccumulation.push(this.TapFloatingBibiEvent = Landing.TapFloatingBibiEvent = Object.assign(BibiEvent, {
                             IsTapFloatingBibiEvent: true,
@@ -780,6 +849,7 @@ I.TouchObserver = { create: () => {
                         if(S['recognize-repeated-taps-separately']) fire(); else this.Timer_fireTap = setTimeout(fire, TimeLimit.U2D);
                     },
                     onTap: function(BibiEvent, IsStaccato) {
+                        if(I.isClosing()) return; // a delayed tap may have been recognized before prepareClose
                         if(IsStaccato) {
                             this.staccato(Sta => Object.assign(BibiEvent, { IsTapBibiEvent: true, Staccato: Sta }));
                             E.dispatch(Ele, 'bibi:tapped' + (!BibiEvent.altKey ? '' : '-with-altkey'), BibiEvent); // 'bibi:tapped', 'bibi:tapped-with-altkey'
@@ -826,19 +896,21 @@ I.TouchObserver = { create: () => {
         PointerEventNames: O.TouchOS ? [['touchstart', 'mousedown'], ['touchend', 'mouseup'], ['touchmove', 'mousemove']] : document.onpointermove !== undefined ? ['pointerdown', 'pointerup', 'pointermove'] : ['mousedown', 'mouseup', 'mousemove'],
         PreviousPointerCoord: { X: 0, Y: 0 },
         activateHTML: (HTML) => {
+            if(I.isClosing()) suspendInput(HTML);
             TouchObserver.observeElementTap(HTML);
             [      'bibi:tapped',       'bibi:tapped-with-altkey',
              'bibi:singletapped', 'bibi:singletapped-with-altkey',
              'bibi:doubletapped', 'bibi:doubletapped-with-altkey',
              'bibi:tripletapped', 'bibi:tripletapped-with-altkey'].forEach(TapEventName => E.add(HTML, TapEventName, BibiEvent => E.dispatch(TapEventName, BibiEvent)));
             const TOPENs = TouchObserver.PointerEventNames;
-            E.add(HTML, TOPENs[0], Eve => E.dispatch('bibi:downed-pointer', E.aBCD(Eve)), E.CPO_100);
-            E.add(HTML, TOPENs[1], Eve => E.dispatch( 'bibi:upped-pointer', E.aBCD(Eve)), E.CPO_100);
+            E.add(HTML, TOPENs[0], Eve => { if(I.isClosing()) return; E.dispatch('bibi:downed-pointer', E.aBCD(Eve)); }, E.CPO_100);
+            E.add(HTML, TOPENs[1], Eve => { if(I.isClosing()) return; E.dispatch( 'bibi:upped-pointer', E.aBCD(Eve)); }, E.CPO_100);
             if(!O.Touch) {
                 E.add(HTML, 'mousedown', Eve => { clearTimeout(TouchObserver.Timer_ReleaseMousePressing);                  O.HTML.classList.add(   'mouse-pressing');     }, E.CPO_100);
                 E.add(HTML, 'mouseup',   Eve => {              TouchObserver.Timer_ReleaseMousePressing = setTimeout(() => O.HTML.classList.remove('mouse-pressing'), 9); }, E.CPO_100);
             }
             E.add(HTML, TOPENs[2], Eve => {
+                if(I.isClosing()) return;
                 const BibiEvent = E.aBCD(Eve);
                 const CC = BibiEvent.Coord, PC = TouchObserver.PreviousPointerCoord;
                 E.dispatch((PC.X != CC.X || PC.Y != CC.Y) ? 'bibi:moved-pointer' : 'bibi:stopped-pointer', BibiEvent);
@@ -913,7 +985,7 @@ I.FlickObserver = { create: () => {
             }} return false;
         },
         onTouchStart: (BibiEvent) => {
-            if(!L.Opened) return;
+            if(!L.Opened || I.isClosing()) return;
             if(I.usesNativeReaderClicks() && BibiEvent.type == 'touchstart') return;
             //if(S.RVM != 'paged' && O.TouchOS) return;
             if(BibiEvent.touches && BibiEvent.touches.length != 1) return;
@@ -932,6 +1004,7 @@ I.FlickObserver = { create: () => {
         },
         onTouchMove: (BibiEvent) => {
             //if(BibiEvent.touches && BibiEvent.touches.length == 1 && O.getViewportZooming() <= 1) BibiEvent.preventDefault();
+            if(I.isClosing()) return FlickObserver.cancel();
             I.ScrollObserver.breakCurrentScrolling();
             const Mv = FlickObserver.Movement; if(Mv) { const MvS = Mv.Started;
                 if(!Mv.Moving++) {
@@ -961,6 +1034,7 @@ I.FlickObserver = { create: () => {
         },
         onTouchEnd: (BibiEvent, Opt) => {
             let cb = undefined, Par = {};
+            if(I.isClosing()) { FlickObserver.cancel(); return Promise.resolve(); }
             const Mv = FlickObserver.Movement; if(Mv) { const MvS = Mv.Started;
                 if(!BibiEvent) BibiEvent = Mv.Last.BibiEvent;
                 if(MvS.Item) MvS.Item.HTML.classList.remove('bibi-flick-hot');
@@ -1075,6 +1149,7 @@ I.WheelObserver = { create: () => {
             WheelObserver.Timer_coolDown = setTimeout(() => WheelObserver.Hot = false, 123);
         },
         onWheel: (Eve) => {
+            if(I.isClosing()) return;
             WheelObserver.reset(123);
             const Axis = Eve.Axis = Math.abs(Eve.deltaX) > Math.abs(Eve.deltaY) ? 'X' : 'Y';
             const ToDo = WheelObserver.ToDo[Axis == C.A_AXIS_L ? 0 : 1];
@@ -1174,7 +1249,7 @@ I.PinchObserver = { create: () => {
             };
         },
         onTouchStart: (Eve) => {
-            if(!L.Opened) return;
+            if(!L.Opened || I.isClosing()) return;
             if(Eve.touches.length != 2) return;
             O.HTML.classList.add('pinching');
             PinchObserver.Hot = true;
@@ -1186,6 +1261,7 @@ I.PinchObserver = { create: () => {
         },
         onTouchMove: (Eve) => {
             if(Eve.touches.length != 2 || !PinchObserver.PinchStart) return;
+            if(I.isClosing()) return PinchObserver.onTouchEnd(Eve);
             Eve.preventDefault(); Eve.stopPropagation();
             const Ratio = PinchObserver.getEventCoords(Eve).Distance / PinchObserver.PinchStart.Coords.Distance;
             /* // Switch Utilities with Pinch-In/Out
@@ -1262,7 +1338,7 @@ I.KeyObserver = { create: () => { if(!S['use-keys']) return;
             return KeyName ? KeyName : '';
         },
         onEvent: (Eve) => {
-            if(!L.Opened) return false;
+            if(!L.Opened || I.isClosing()) return false;
             Eve.BibiKeyName = KeyObserver.getBibiKeyName(Eve);
             Eve.BibiModifierKeys = [];
             if(Eve.shiftKey) Eve.BibiModifierKeys.push('Shift');
