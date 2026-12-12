@@ -93,7 +93,8 @@ Bibi.SettingTypes_PresetOnly = {
         'recognize-repeated-taps-separately',
         'remove-bibi-website-link',
         'request-with-credentials',
-        'use-host-navigation'
+        'use-host-navigation',
+        'use-managed-host'
     ],
     'yes-no': [
         'accept-local-file',
@@ -293,7 +294,7 @@ Bibi.ring = () => Promise.resolve().then(() => {
 Bibi.hello = () => {
     D.at1st();
     U.at1st();
-    Bibi.HostNavigationPresetTrusted = !!D['preset'] || !!document.getElementById('bibi-preset');
+    Bibi.PresetTrusted = !!D['preset'] || !!document.getElementById('bibi-preset');
     const Promises = [];
     if(!document.getElementById('bibi-preset')) {
         const PresetName = D['preset'] || U['preset'] || 'default';

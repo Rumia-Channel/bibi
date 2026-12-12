@@ -76,6 +76,7 @@ FileBranches.push(
     { Method: 'Copy', Paths: {
         'bibi': [
             'extensions/extractor/on-the-fly.bibi-zip-loader.worker.*',
+            'and/managed-host.*',
             'presets/**'
         ]
     } },
@@ -92,7 +93,8 @@ FileBranches.push(
     ] },
     { Method: 'Copy', Origin: '.', Graft: 'bibi/info', Paths : [
         'LICENSE',
-        'README.md'
+        'README.md',
+        'MANAGED_EMBEDDED_HOST_ja.md'
     ] }
 );
 

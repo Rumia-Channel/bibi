@@ -29,3 +29,4 @@ import './bibi.heart.extensions.mjs';
 import './bibi.heart.location.mjs';
 import './bibi.heart.host-navigation.mjs';
 import './bibi.heart.api.mjs';
+import './bibi.heart.managed-host.mjs';

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import JSZip from 'jszip';
 
 export const RequiredAssets = [
-    'index.html', 'and/jo.js', 'presets/default.js',
+    'index.html', 'and/jo.js', 'and/managed-host.mjs', 'presets/default.js', 'info/MANAGED_EMBEDDED_HOST_ja.md',
     'resources/scripts/bibi.js', 'resources/scripts/bibi.wand.js', 'resources/styles/bibi.css',
     'resources/pdf/pdf.mjs', 'resources/pdf/pdf.worker.mjs', 'resources/pdf/LICENSE',
     'wardrobe/everyday/bibi.dress.css', 'extensions/sanitizer.js', 'extensions/zine.js',
