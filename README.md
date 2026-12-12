@@ -22,11 +22,17 @@ And you can embed it in other webpages (like YouTube videos).
 
 
 
+### v2.4.2
+
+* Updated DOMPurify, js-yaml, JSZip and the development, browser testing and build dependencies. Building now requires Node.js 24.15+ on the 24.x line or Node.js 26+.
+
+The reader and `zzz` packages are versioned `2.4.2`; `bun run archive` generates `Bibi-v2.4.2.zip`.
+
+
 ### v2.4.1
 
 * Updated the build-time CSS selector parser `css-what` to 8.1.0 to fix selector injection and stack exhaustion in parsing and serialization.
 
-The reader and `zzz` packages are versioned `2.4.1`; `bun run archive` generates `Bibi-v2.4.1.zip`.
 
 
 ### v2.4.0
