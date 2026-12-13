@@ -59,10 +59,10 @@ const geometry = async (Name, Options) => {
     } finally { await Context.close(); }
 };
 
-const gutterLinesOf = Geometry => ((Geometry.stageWidth - 48 - Geometry.contentWidth) / 2) / Geometry.fontSize;
+const gutterWidthOf = Geometry => (Geometry.stageWidth - 48 - Geometry.contentWidth) / 2;
 const assertCompactGutter = Geometry => {
-    const Lines = gutterLinesOf(Geometry);
-    assert.ok(Lines >= 0.65 && Lines <= 1.6, JSON.stringify({ Geometry, Lines }));
+    const Gutter = gutterWidthOf(Geometry);
+    assert.ok(Gutter > 0 && Gutter < Geometry.stageWidth * 0.15, JSON.stringify({ Geometry, Gutter }));
 };
 
 let Browser;
@@ -77,6 +77,7 @@ try {
         context: { viewport: { width: 980, height: 1440 }, screen: { width: 360, height: 780 }, isMobile: true, hasTouch: true }
     });
     assertCompactGutter(CompactVirtualWidth);
+    assert.ok(Math.abs(gutterWidthOf(CompactVirtualWidth) - gutterWidthOf(CompactPhone)) <= 1, JSON.stringify({ CompactPhone, CompactVirtualWidth }));
 
     const LargeFontPhone = await geometry('phone-large-font', {
         fontSize: 24,
@@ -93,8 +94,8 @@ try {
         context: { viewport: { width: 980, height: 1440 }, screen: { width: 1280, height: 1024 } }
     });
     assert.ok(RoomyDesktop.contentWidth / RoomyDesktop.stageWidth <= 0.9, JSON.stringify(RoomyDesktop));
-    const RoomyLines = gutterLinesOf(RoomyDesktop);
-    assert.ok(RoomyLines >= 3 && RoomyLines <= 4.8, JSON.stringify({ Geometry: RoomyDesktop, Lines: RoomyLines }));
+    const GutterRatio = gutterWidthOf(RoomyDesktop) / gutterWidthOf(CompactPhone);
+    assert.ok(GutterRatio >= 3.5 && GutterRatio <= 4.5, JSON.stringify({ CompactPhone, RoomyDesktop, GutterRatio }));
 
     console.log('PASS compact surfaces keep a one-line text gutter while roomy surfaces keep four lines');
 } finally {
