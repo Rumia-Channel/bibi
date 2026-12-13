@@ -49,6 +49,7 @@ const geometry = async (Name, Options) => {
                 contentWidth: parseFloat(Item.style.width),
                 outerWidth: Item.getBoundingClientRect().width,
                 left: Item.getBoundingClientRect().left,
+                fontSize: parseFloat(getComputedStyle(Item.contentDocument.body).fontSize),
                 pages: document.querySelectorAll('.page').length
             };
         });
@@ -58,36 +59,45 @@ const geometry = async (Name, Options) => {
     } finally { await Context.close(); }
 };
 
+const gutterLinesOf = Geometry => ((Geometry.stageWidth - 48 - Geometry.contentWidth) / 2) / Geometry.fontSize;
+const assertCompactGutter = Geometry => {
+    const Lines = gutterLinesOf(Geometry);
+    assert.ok(Lines >= 0.65 && Lines <= 1.6, JSON.stringify({ Geometry, Lines }));
+    assert.ok(Geometry.contentWidth / Geometry.stageWidth >= 0.68, JSON.stringify({ Geometry, Lines }));
+};
+
 let Browser;
 try {
     Browser = await chromium.launch();
     const CompactPhone = await geometry('phone', {
         context: { viewport: { width: 360, height: 640 }, screen: { width: 360, height: 780 }, isMobile: true, hasTouch: true }
     });
-    assert.ok(CompactPhone.contentWidth / CompactPhone.stageWidth >= 0.8, JSON.stringify(CompactPhone));
+    assertCompactGutter(CompactPhone);
 
     const CompactVirtualWidth = await geometry('phone-desktop-width', {
         context: { viewport: { width: 980, height: 1440 }, screen: { width: 360, height: 780 }, isMobile: true, hasTouch: true }
     });
-    assert.ok(CompactVirtualWidth.contentWidth / CompactVirtualWidth.stageWidth >= 0.88, JSON.stringify(CompactVirtualWidth));
+    assertCompactGutter(CompactVirtualWidth);
 
     const LargeFontPhone = await geometry('phone-large-font', {
         fontSize: 24,
         context: { viewport: { width: 360, height: 640 }, screen: { width: 360, height: 780 }, isMobile: true, hasTouch: true }
     });
-    assert.ok(LargeFontPhone.contentWidth / LargeFontPhone.stageWidth >= 0.8, JSON.stringify(LargeFontPhone));
+    assertCompactGutter(LargeFontPhone);
 
     const NarrowDesktop = await geometry('narrow-desktop', {
         context: { viewport: { width: 360, height: 640 }, screen: { width: 1280, height: 1024 } }
     });
-    assert.ok(NarrowDesktop.contentWidth / NarrowDesktop.stageWidth >= 0.8, JSON.stringify(NarrowDesktop));
+    assertCompactGutter(NarrowDesktop);
 
     const RoomyDesktop = await geometry('roomy-desktop', {
         context: { viewport: { width: 980, height: 1440 }, screen: { width: 1280, height: 1024 } }
     });
     assert.ok(RoomyDesktop.contentWidth / RoomyDesktop.stageWidth <= 0.9, JSON.stringify(RoomyDesktop));
+    const RoomyLines = gutterLinesOf(RoomyDesktop);
+    assert.ok(RoomyLines >= 3 && RoomyLines <= 4.8, JSON.stringify({ Geometry: RoomyDesktop, Lines: RoomyLines }));
 
-    console.log('PASS compact surfaces keep vertical prose wide while roomy surfaces keep the text gutter');
+    console.log('PASS compact surfaces keep a one-line text gutter while roomy surfaces keep four lines');
 } finally {
     if(Browser) await Browser.close();
     Server.closeAllConnections();
