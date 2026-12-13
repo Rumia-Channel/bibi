@@ -240,19 +240,24 @@ R.renderReflowableItem = (Item) => new Promise(resolve => {
     const ItemPaddingBA = Item.NoPadding ? 0 : Item.Padding[C.L_BASE_B] + Item.Padding[C.L_BASE_A];
     const ItemPaddingSE = Item.NoPadding ? 0 : Item.Padding[C.L_BASE_S] + Item.Padding[C.L_BASE_E];
     const ItemLineAxis = Item.WritingMode.split('-')[1] == 'tb' ? 'horizontal' : 'vertical'; // inline-axis of the content lines (vertical in vertical writing): shared by fit, isolation, and the text gutter below
-    let TextGutter = 0; // four blank lines at each screen edge: prose never touches the bezel on tablets. measured from a real line box (line thickness = pitch), so it tracks font size and device scaling. flows into PageCB so every page band narrows symmetrically (HTML padding would only pad the strip ends, not interior page edges).
-    if(!Item.NoPadding && Item.Body && Item.contentDocument) {
+    const StageBreadth = (C.L_SIZE_B == 'Width' && R.TwoPane && Item.Spread && Item.Spread.PaneWidthFactor == 0.5 ? R.Stage.Width / 2 : R.Stage[C.L_SIZE_B]);
+    const ScreenShortEdge = typeof screen == 'undefined' ? 0 : Math.min(Number(screen.width) || 0, Number(screen.height) || 0);
+    const CompactSurface = ScreenShortEdge > 0 && ScreenShortEdge < 600;
+    const UseTextGutter = R.Stage[C.L_SIZE_B] >= 640 && !CompactSurface;
+    let TextGutter = 0; // four blank lines at each screen edge keep prose off the bezel on tablets and roomier desktop layouts. measured from a real line box (line thickness = pitch), so it tracks font size and device scaling. flows into PageCB so every page band narrows symmetrically (HTML padding would only pad the strip ends, not interior page edges). compact phones and narrow windows cannot afford eight blank lines; their existing item padding is the edge margin.
+    if(UseTextGutter && !Item.NoPadding && Item.Body && Item.contentDocument) {
         try {
             const Doc = Item.contentDocument;
             const Walker = Doc.createTreeWalker(Item.Body, NodeFilter.SHOW_TEXT, { acceptNode(T) { return T.nodeValue.trim().length > 1 ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT; } });
             const Widths = [], Range = Doc.createRange();
             while(Walker.nextNode() && Widths.length < 60) { Range.selectNodeContents(Walker.currentNode); const Rects = Range.getClientRects(); for(let i = 0; i < Rects.length && Widths.length < 60; i++) if(Rects[i].height > 10) Widths.push(ItemLineAxis == 'vertical' ? Rects[i].width : Rects[i].height); }
-            if(Widths.length) { Widths.sort((a, b) => a - b); TextGutter = Widths[Math.floor(Widths.length / 2)]; } // median line thickness = pitch
-            if(!(TextGutter > 0)) TextGutter = parseFloat(getComputedStyle(Item.Body).fontSize) || 16;
-            TextGutter = Math.round(TextGutter * 4);
+            let LinePitch = 0;
+            if(Widths.length) { Widths.sort((a, b) => a - b); LinePitch = Widths[Math.floor(Widths.length / 2)]; } // median line thickness = pitch
+            if(!(LinePitch > 0)) LinePitch = parseFloat(getComputedStyle(Item.Body).fontSize) || 16;
+            TextGutter = Math.round(LinePitch * 4);
         } catch(Err) { TextGutter = 0; }
     }
-    const PageCB = (C.L_SIZE_B == 'Width' && R.TwoPane && Item.Spread && Item.Spread.PaneWidthFactor == 0.5 ? R.Stage.Width / 2 : R.Stage[C.L_SIZE_B]) - ItemPaddingSE - TextGutter * 2; // Page "C"ontent "B"readth (paired pane is half stage width)
+    const PageCB = StageBreadth - ItemPaddingSE - TextGutter * 2; // Page "C"ontent "B"readth (paired pane is half stage width)
     let   PageCL = (C.L_SIZE_L == 'Width' && R.TwoPane && Item.Spread && Item.Spread.PaneWidthFactor == 0.5 ? R.Stage.Width / 2 : R.Stage[C.L_SIZE_L]) - ItemPaddingBA; // Page "C"ontent "L"ength (paired pane is half stage width)
     const PageGap = ItemPaddingBA;
     ['b','a','s','e'].forEach(base => { const trbl = C['L_BASE_' + base], TRBL = C['L_BASE_' + base.toUpperCase()]; Item.style['padding-' + trbl] = Item.NoPadding ? 0 : Item.Padding[TRBL] + 'px'; });
