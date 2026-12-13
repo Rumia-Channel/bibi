@@ -243,9 +243,9 @@ R.renderReflowableItem = (Item) => new Promise(resolve => {
     const StageBreadth = (C.L_SIZE_B == 'Width' && R.TwoPane && Item.Spread && Item.Spread.PaneWidthFactor == 0.5 ? R.Stage.Width / 2 : R.Stage[C.L_SIZE_B]);
     const ScreenShortEdge = typeof screen == 'undefined' ? 0 : Math.min(Number(screen.width) || 0, Number(screen.height) || 0);
     const CompactSurface = ScreenShortEdge > 0 && ScreenShortEdge < 600;
-    const UseTextGutter = R.Stage[C.L_SIZE_B] >= 640 && !CompactSurface;
-    let TextGutter = 0; // four blank lines at each screen edge keep prose off the bezel on tablets and roomier desktop layouts. measured from a real line box (line thickness = pitch), so it tracks font size and device scaling. flows into PageCB so every page band narrows symmetrically (HTML padding would only pad the strip ends, not interior page edges). compact phones and narrow windows cannot afford eight blank lines; their existing item padding is the edge margin.
-    if(UseTextGutter && !Item.NoPadding && Item.Body && Item.contentDocument) {
+    const GutterLines = R.Stage[C.L_SIZE_B] >= 640 && !CompactSurface ? 4 : 1;
+    let TextGutter = 0; // blank lines at each screen edge keep prose off the bezel: four lines on tablets and roomier desktop layouts, one line on compact phones and narrow windows. measured from a real line box (line thickness = pitch), so it tracks font size and device scaling. flows into PageCB so every page band narrows symmetrically (HTML padding would only pad the strip ends, not interior page edges).
+    if(!Item.NoPadding && Item.Body && Item.contentDocument) {
         try {
             const Doc = Item.contentDocument;
             const Walker = Doc.createTreeWalker(Item.Body, NodeFilter.SHOW_TEXT, { acceptNode(T) { return T.nodeValue.trim().length > 1 ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT; } });
@@ -254,7 +254,7 @@ R.renderReflowableItem = (Item) => new Promise(resolve => {
             let LinePitch = 0;
             if(Widths.length) { Widths.sort((a, b) => a - b); LinePitch = Widths[Math.floor(Widths.length / 2)]; } // median line thickness = pitch
             if(!(LinePitch > 0)) LinePitch = parseFloat(getComputedStyle(Item.Body).fontSize) || 16;
-            TextGutter = Math.round(LinePitch * 4);
+            TextGutter = Math.round(LinePitch * GutterLines);
         } catch(Err) { TextGutter = 0; }
     }
     const PageCB = StageBreadth - ItemPaddingSE - TextGutter * 2; // Page "C"ontent "B"readth (paired pane is half stage width)
