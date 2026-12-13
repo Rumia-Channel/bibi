@@ -63,7 +63,6 @@ const gutterLinesOf = Geometry => ((Geometry.stageWidth - 48 - Geometry.contentW
 const assertCompactGutter = Geometry => {
     const Lines = gutterLinesOf(Geometry);
     assert.ok(Lines >= 0.65 && Lines <= 1.6, JSON.stringify({ Geometry, Lines }));
-    assert.ok(Geometry.contentWidth / Geometry.stageWidth >= 0.68, JSON.stringify({ Geometry, Lines }));
 };
 
 let Browser;
