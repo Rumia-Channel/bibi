@@ -4,6 +4,7 @@ const id = value => typeof value === 'string' && value.length > 0 && value.lengt
 const uuid = () => crypto.randomUUID();
 const identityMatches = (message, expected) => message.bookKey === expected.bookKey && message.contentHash === expected.contentHash;
 const protocol = 1;
+const DEFAULT_OPEN_TIMEOUT = 120000;
 const capabilities = Object.freeze({ mode: 'managed-embedded', embedded: true, preservesAudio: true, canClose: true, canGetPosition: true, canRestorePosition: true });
 const serialize = message => {
     let raw;
@@ -46,7 +47,7 @@ export class ManagedBibiHost {
         this.identity = { bookKey: identity.bookKey, contentHash: identity.contentHash };
         this.ready = new Promise((resolve, reject) => { this.resolveOpen = resolve; this.rejectOpen = reject; });
         this.ready.catch(() => {});
-        this.openTimer = setTimeout(() => this.rejectOpening(fail('HOST_HANDSHAKE_TIMEOUT', 'The reader did not become operable within the host deadline.')), this.options.openTimeout ?? 30000);
+        this.openTimer = setTimeout(() => this.rejectOpening(fail('HOST_HANDSHAKE_TIMEOUT', 'The reader did not become operable within the host deadline.')), this.options.openTimeout ?? DEFAULT_OPEN_TIMEOUT);
         this.frame.src = target.href;
         return this.ready;
     }

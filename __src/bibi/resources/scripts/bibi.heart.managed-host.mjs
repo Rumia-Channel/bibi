@@ -23,8 +23,8 @@ import {
     createAPIRequestDeduper
 } from './bibi.heart.managed-host.protocol.mjs';
 
-const HANDSHAKE_TIMEOUT = 10000;
-const HELLO_RETRY_DELAYS = [1000, 2000, 3000, 3000]; // 0, 1, 3, 6, 9 秒。10 秒の期限を超えて再送しない。
+const HANDSHAKE_TIMEOUT = 30000;
+const HELLO_RETRY_DELAYS = [1000, 2000, 3000, 5000, 5000, 5000]; // 0, 1, 3, 6, 11, 16, 21 秒。30 秒の期限を超えて再送しない。
 const NAVIGATION_RESULT_TIMEOUT = 10000;
 const NotificationTypes = ['bibi:state-changed', 'bibi:host-navigation-changed', 'bibi:position-changed'];
 
