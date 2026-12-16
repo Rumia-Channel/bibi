@@ -128,7 +128,7 @@ init は書籍の読込完了を待たず、hello を受信したら直ちに返
 
 `hostSessionId`、Bibi `sessionId`、Jo Bucket、ホストの ReaderController descriptor は別概念。ホストは descriptor と hostSessionId の対応を保持する。環境ヒントは入力/UI のためだけに使い、権限を付与しない。
 
-ready は init の `requestId` と両セッション・identity・capabilities・既存 `state` を含む。ホストは ready も独立検証する。hello は固定期限内の有限回数だけ再告知され、10 秒以内に有効な init が届かない場合は `HOST_HANDSHAKE_TIMEOUT`。遅延 init で期限切れセッションを復活させない。失敗時は現在の iframe 内の読書を維持し、ホスト機能を無効にする。勝手なリロード・親画面への遷移は行わない。
+ready は init の `requestId` と両セッション・identity・capabilities・既存 `state` を含む。ホストは ready も独立検証する。hello は固定期限内の有限回数だけ再告知され、30 秒以内に有効な init が届かない場合は `HOST_HANDSHAKE_TIMEOUT`。ホスト側クライアントの起動可能待ち期限は既定 120 秒（`options.openTimeout` で変更可能）。遅延 init で期限切れセッションを復活させない。失敗時は現在の iframe 内の読書を維持し、ホスト機能を無効にする。勝手なリロード・親画面への遷移は行わない。
 
 同じ init の重複はセッションをリセットしない。違う hostSessionId / 読書セッション / identity の init を既存接続へ割り込ませない。
 

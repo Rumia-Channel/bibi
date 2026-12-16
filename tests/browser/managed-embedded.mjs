@@ -362,7 +362,7 @@ try {
             await page.goto(server.origin+'/bare');
             await page.waitForFunction(()=>received.some(data=>data.type==='bibi:managed-host:hello'));
             reader=frame();await reader.waitForFunction(()=>window.Bibi?.API?.getState().operable);
-            await reader.waitForFunction(()=>Bibi.ManagedHost.getState().error?.code==='HOST_HANDSHAKE_TIMEOUT',null,{timeout:15000});
+            await reader.waitForFunction(()=>Bibi.ManagedHost.getState().error?.code==='HOST_HANDSHAKE_TIMEOUT',null,{timeout:45000});
             assert.equal(await reader.evaluate(()=>Bibi.ManagedHost.getState().connected),false);
             assert.equal(await reader.evaluate(()=>Bibi.ManagedHost.getState().error?.code),'HOST_HANDSHAKE_TIMEOUT');
             await page.evaluate(()=>initialize());
