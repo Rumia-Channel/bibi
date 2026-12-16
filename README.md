@@ -22,6 +22,14 @@ And you can embed it in other webpages (like YouTube videos).
 
 
 
+### v2.4.4
+
+* Managed Embedded startup now waits up to 120 seconds (previously 30) for the book to become operable on slow devices such as iPad, configurable via `openTimeout`.
+* Managed host handshake now allows 30 seconds (previously 10) with longer hello retries so slow startup does not tear down the session early.
+
+The reader and `zzz` packages are versioned `2.4.4`; `bun run archive` generates `Bibi-v2.4.4.zip`.
+
+
 ### v2.4.3
 
 * Compact phones and narrow layouts now use one measured text-line width at each page edge instead of four, keeping vertical prose readable while preserving a bezel margin. Tablets and roomier desktop layouts retain the four-line gutter.
