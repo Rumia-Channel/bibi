@@ -39,7 +39,7 @@
     },
     "zzz": {
       "name": "zzz",
-      "version": "2.4.4",
+      "version": "2.4.5",
       "bin": "cli.mjs",
       "dependencies": {
         "archiver": "^8.0.0",

@@ -22,6 +22,15 @@ And you can embed it in other webpages (like YouTube videos).
 
 
 
+### v2.4.5
+
+* Smartphone detection now combines compact CSS-pixel touch hardware with OS and user-agent hints instead of trusting the UA alone. Phones remain on the smartphone design in desktop-site mode and installed PWAs, while high-DPI desktops and tablets stay desktop.
+* Phone UI chrome and reader typography compensate wide virtual viewports with Dantalian's `--phone-font-size` approach: the menu, slider, notifications, panels, reader text and padding keep their physical phone sizes, including across rotation and text-size changes. Device pixel ratio never enlarges a phone by itself.
+* Added device-classification unit coverage and `node tests/browser/phone-typography.mjs` (included in `bun run test:browser`) for high-DPI Android phones, desktop-site virtual widths, standalone PWAs, rotation and desktop regressions.
+
+The reader and `zzz` packages are versioned `2.4.5`; `bun run archive` generates `Bibi-v2.4.5.zip`.
+
+
 ### v2.4.4
 
 * Managed Embedded startup now waits up to 120 seconds (previously 30) for the book to become operable on slow devices such as iPad, configurable via `openTimeout`.
