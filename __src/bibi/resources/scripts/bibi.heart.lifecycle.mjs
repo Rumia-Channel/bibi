@@ -3,6 +3,7 @@
 import { Bibi, O, L, R, I, P, U, D, S, E, M, X } from './bibi.heart.context.mjs';
 import { B } from './bibi.heart.book.mjs';
 import { W } from './bibi.heart.wand.mjs';
+import { classifyBibiDevice, collectBibiDeviceEnvironment } from './bibi.heart.device.mjs';
 
 Bibi.SettingTypes = {
     'boolean': [
@@ -351,15 +352,47 @@ Bibi.initialize = async () => {
         O.Title = document.getElementsByTagName('title')[0];
     }
     { // Environments
+        // A compact touch screen remains a phone in desktop-site mode and installed PWAs, even when UA/viewport look desktop-like.
+        // uiScale compensates only the virtual-width shrink (Dantalian's --phone-font-size); high DPR alone never changes it.
+        const Device = O.Device = classifyBibiDevice(collectBibiDeviceEnvironment(window, document));
+        O.applyPhoneScale = (Value) => {
+            O.PhoneScale = Value > 1 ? Value : 1;
+            if(O.PhoneScale > 1) O.HTML.style.setProperty('--bibi-phone-font-size', +(O.PhoneScale * 100).toFixed(3) + '%');
+            else O.HTML.style.removeProperty('--bibi-phone-font-size');
+            O.HTML.dataset.phoneScale = String(+O.PhoneScale.toFixed(4));
+            const SC = O.Body?.querySelector?.('#bibi-style-checker'); // rem-based chrome measurements follow the new root font size
+            if(SC) {
+                const CS = getComputedStyle(SC);
+                O.HTML.style.setProperty('--bibi-menu-base-height', CS.height);
+                O.HTML.style.setProperty('--bibi-slider-size', CS.width);
+                if(S['use-slider'] && I.Slider && Number.isFinite(I.Slider.Size)) I.Slider.Size = parseFloat(CS.width) || 0;
+                if(S['use-menubar'] && I.Menu && Number.isFinite(I.Menu.Height)) I.Menu.Height = parseFloat(CS.height) || 0;
+            }
+        };
+        O.refreshPhoneScale = () => { // orientation / window geometry may change the virtual-width compensation
+            const Next = O.Device = classifyBibiDevice(collectBibiDeviceEnvironment(window, document));
+            if(Next.uiScale === O.PhoneScale) return false;
+            O.applyPhoneScale(Next.uiScale);
+            const FontSetter = I.TextSetter?.X?.get('FontSize'); // reapply the reader's own font setting on the new phone base; next layout re-measures
+            if(FontSetter) R.Items.forEach(Item => FontSetter.changeItem(Item, FontSetter.Setting));
+            return true;
+        };
+        O.applyPhoneScale(Device.uiScale);
+        O.HTML.dataset.device = Device.device;
+        O.HTML.dataset.displayMode = Device.displayMode;
         O.HTML.classList.add(...sML.Environments, 'Bibi', 'welcome');
-        if(O.TouchOS = (sML.OS.iOS || sML.OS.Android) ? true : false) { // Touch Device
+        window.addEventListener('resize', O.refreshPhoneScale, { passive: true });
+        window.addEventListener('orientationchange', O.refreshPhoneScale, { passive: true });
+        screen.orientation?.addEventListener?.('change', O.refreshPhoneScale, { passive: true });
+        if(Device.device === 'smartphone') O.HTML.classList.add('phone');
+        if(O.TouchOS = !!(sML.OS.iOS || sML.OS.Android || Device.device === 'smartphone' || Device.device === 'tablet')) { // Touch Device
             O.HTML.classList.add('touch');
             if(sML.OS.iOS) {
                 O.Head.appendChild(sML.create('meta', { name: 'apple-mobile-web-app-capable',          content: 'yes'   }));
                 O.Head.appendChild(sML.create('meta', { name: 'apple-mobile-web-app-status-bar-style', content: 'white' }));
             }
         }
-        if(!O.TouchOS && (matchMedia('(pointer: coarse)').matches || matchMedia('(any-pointer: coarse)').matches && navigator.maxTouchPoints > 1)) { // Coarse-pointer devices that the UA does not expose as iOS/Android (iPadOS desktop mode, dual-screen Android foldables, touchscreen laptops)
+        if(!O.HTML.classList.contains('touch') && (Device.pointerCoarse || Device.anyPointerCoarse && Device.maxTouchPoints > 1)) { // Coarse-pointer devices that are not phones/tablets (touchscreen laptops)
             O.HTML.classList.add('touch');
         }
         O.HTML.classList.add('default-lang-' + (O.Language = (NLs => { // Language
@@ -735,7 +768,3 @@ Bibi.createElement = (...Args) => {
     }
     return sML.create(...Args);
 };
-
-
-
-
