@@ -1,4 +1,7 @@
 html#bibi {
+    // Phone UI in a wide virtual viewport (desktop-site mode / some installed PWAs) is scaled from the root.
+    // Every px length in Bibi's own stylesheet is rem at build time; 100% leaves ordinary browsers untouched.
+    font-size: var(--bibi-phone-font-size, 100%);
     --bibi-safe-area-top: env(safe-area-inset-top, 0px);
     --bibi-safe-area-left: env(safe-area-inset-left, 0px);
     --bibi-safe-area-right: env(safe-area-inset-right, 0px);

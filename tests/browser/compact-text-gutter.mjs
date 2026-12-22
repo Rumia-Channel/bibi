@@ -50,6 +50,8 @@ const geometry = async (Name, Options) => {
                 outerWidth: Item.getBoundingClientRect().width,
                 left: Item.getBoundingClientRect().left,
                 fontSize: parseFloat(getComputedStyle(Item.contentDocument.body).fontSize),
+                rootFontSize: parseFloat(getComputedStyle(document.documentElement).fontSize),
+                phoneScale: O.PhoneScale || 1,
                 pages: document.querySelectorAll('.page').length
             };
         });
@@ -59,10 +61,19 @@ const geometry = async (Name, Options) => {
     } finally { await Context.close(); }
 };
 
-const gutterWidthOf = Geometry => (Geometry.stageWidth - 48 - Geometry.contentWidth) / 2;
+// Desktop-site mode widens the virtual viewport (and shrinks the physical page). Measure in rendered phone pixels:
+// O.PhoneScale compensates that virtual width, so scaled chrome/gutters/fonts normalize back to the same design.
+const physicalGeometry = Geometry => {
+    const Scale = Geometry.phoneScale || 1;
+    return { ...Geometry, stageWidth: Geometry.stageWidth / Scale, outerWidth: Geometry.outerWidth / Scale, contentWidth: Geometry.contentWidth / Scale, fontSize: Geometry.fontSize / Scale, rootFontSize: Geometry.rootFontSize / Scale };
+};
+const gutterWidthOf = Geometry => {
+    const P = physicalGeometry(Geometry);
+    return (P.stageWidth - P.outerWidth) / 2;
+};
 const assertCompactGutter = Geometry => {
-    const Gutter = gutterWidthOf(Geometry);
-    assert.ok(Gutter > 0 && Gutter < Geometry.stageWidth * 0.15, JSON.stringify({ Geometry, Gutter }));
+    const Gutter = gutterWidthOf(Geometry), Physical = physicalGeometry(Geometry);
+    assert.ok(Gutter > 0 && Gutter < Physical.stageWidth * 0.15, JSON.stringify({ Geometry, Physical, Gutter }));
 };
 
 let Browser;
@@ -77,7 +88,11 @@ try {
         context: { viewport: { width: 980, height: 1440 }, screen: { width: 360, height: 780 }, isMobile: true, hasTouch: true }
     });
     assertCompactGutter(CompactVirtualWidth);
+    assert.ok(CompactVirtualWidth.phoneScale > 2, JSON.stringify({ CompactVirtualWidth }));
     assert.ok(Math.abs(gutterWidthOf(CompactVirtualWidth) - gutterWidthOf(CompactPhone)) <= 1, JSON.stringify({ CompactPhone, CompactVirtualWidth }));
+    const VirtualFont = CompactVirtualWidth.fontSize / CompactVirtualWidth.phoneScale;
+    assert.ok(Math.abs(VirtualFont - CompactPhone.fontSize) < 0.1, JSON.stringify({ CompactPhone, CompactVirtualWidth, VirtualFont }));
+    assert.ok(Math.abs(CompactVirtualWidth.rootFontSize / CompactVirtualWidth.phoneScale - CompactPhone.rootFontSize) < 0.1, JSON.stringify({ CompactPhone, CompactVirtualWidth }));
 
     const LargeFontPhone = await geometry('phone-large-font', {
         fontSize: 24,
