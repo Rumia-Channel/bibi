@@ -233,9 +233,10 @@ R.layOutItem = (Item) => {
 R.renderReflowableItem = (Item) => new Promise(resolve => {
     if(Item.IsPlaceholder) return resolve();
     const SafeArea = O.SafeArea;
+    const PhoneScale = O.PhoneScale > 1 ? O.PhoneScale : 1; // phone UI sizes, not browser pinch zoom
     Item.Padding = {
-           Top: S['item-padding-top'],     Left: S['item-padding-left']  + SafeArea.Left,
-        Bottom: S['item-padding-bottom'], Right: S['item-padding-right'] + SafeArea.Right
+           Top: S['item-padding-top'] * PhoneScale,     Left: S['item-padding-left'] * PhoneScale + SafeArea.Left,
+        Bottom: S['item-padding-bottom'] * PhoneScale, Right: S['item-padding-right'] * PhoneScale + SafeArea.Right
     };
     const ItemPaddingBA = Item.NoPadding ? 0 : Item.Padding[C.L_BASE_B] + Item.Padding[C.L_BASE_A];
     const ItemPaddingSE = Item.NoPadding ? 0 : Item.Padding[C.L_BASE_S] + Item.Padding[C.L_BASE_E];
@@ -1713,7 +1714,6 @@ R.moveBy = (Dist, Par) => new Promise((resolve, reject) => {
         E.dispatch('bibi:moved-by', Dist);
     }).catch(reject);
 }).catch(() => {}).then(Dest => Dest);
-
 
 
 

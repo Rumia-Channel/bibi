@@ -2428,11 +2428,13 @@ I.TextSetter = { create: () => { if(!S['use-textsetter']) return;
             },
             processItemAfter: function(Item) {
                 const ItemSetting = this.remember(Item);
-                Item.HTML.style['font-size'] = ItemSetting.BaseFontSize + 'px';
+                const PhoneScale = O.PhoneScale > 1 ? O.PhoneScale : 1; // scale the book's px base, keeping author rem/em rules relative to it
+                Item.HTML.style['font-size'] = ItemSetting.BaseFontSize * PhoneScale + 'px';
             },
             changeItem: function(Item, Setting) {
                 const ItemSetting = this.remember(Item); if(!ItemSetting) return;
-                Item.HTML.style['font-size'] = ItemSetting.BaseFontSize * Setting.Scale + 'px';
+                const PhoneScale = O.PhoneScale > 1 ? O.PhoneScale : 1;
+                Item.HTML.style['font-size'] = ItemSetting.BaseFontSize * Setting.Scale * PhoneScale + 'px';
             },
             createUI: function() {
                 this.UI = this.createStepsUI([`Font Size`, `文字の大きさ`], [
@@ -4855,7 +4857,6 @@ I.isScrollable = () => (S.ARA == S.SLA && I.Loupe.CurrentTransformation.Scale ==
 
 
 I.getBookIcon = () => sML.create('div', { className: 'book-icon', innerHTML: `<span></span>` });
-
 
 
 
