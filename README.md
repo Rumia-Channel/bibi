@@ -26,6 +26,7 @@ And you can embed it in other webpages (like YouTube videos).
 
 * Fixed phone typography on Android Edge PWAs such as Galaxy S26 Edge. Desktop-site rendering can expose only the zoomed-out visual width through `documentElement.clientWidth`, and Edge/PWA can report device pixels or the virtual desktop width through `screen.width`; Bibi now reads the true laid-out viewport width from `innerWidth` and the laid-out body, converts inflated screen metrics back to CSS pixels, and still keeps phone UI and reader text at physical phone sizes. Tablets, desktops and desktop PWAs remain unchanged.
 * Added Galaxy S26 Edge PWA metric regressions to the device-classification unit tests and `node tests/browser/phone-typography.mjs`.
+* Refreshed the locked `postcss-selector-parser` build dependency to 7.1.8 to resolve GHSA-67xj-gfww-g738 so release audits remain clean.
 
 The reader and `zzz` packages are versioned `2.4.6`; `bun run archive` generates `Bibi-v2.4.6.zip`.
 
