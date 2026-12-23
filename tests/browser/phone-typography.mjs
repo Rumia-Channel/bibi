@@ -26,13 +26,14 @@ const Origin = 'http://127.0.0.1:' + Server.address().port;
 const ANDROID_PHONE_UA = 'Mozilla/5.0 (Linux; Android 16; SM-S942B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36';
 const DESKTOP_LINUX_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
 const DESKTOP_WINDOWS_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
+const EDGE_DESKTOP_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36 Edg/140.0.0.0';
 
-async function openReader(Browser, ContextOptions, InitScript) {
+async function openReader(Browser, ContextOptions, InitScript, InitArg) {
     const Context = await Browser.newContext(ContextOptions);
     try {
         const Page = await Context.newPage(), Errors = [];
         Page.on('pageerror', Error => Errors.push(Error.message));
-        if(InitScript) await Context.addInitScript(InitScript);
+        if(InitScript) await Context.addInitScript(InitScript, InitArg);
         const Parameters = new URLSearchParams({ book: Origin + '/phone.epub', autostart: 'yes', 'reader-view-mode': 'paged', 'keep-settings': 'no', 'resume-from-last-position': 'no' });
         await Page.goto(Origin + '/bibi/?' + Parameters);
         await Page.waitForFunction(() => window.Bibi?.API?.getState().operable, null, { timeout: 30000 });
@@ -51,6 +52,7 @@ async function metrics(Page) {
             device: O.Device.device, reportedOs: O.Device.reportedOs, displayMode: O.Device.displayMode, installed: O.Device.installed,
             datasetDevice: document.documentElement.dataset.device, datasetDisplayMode: document.documentElement.dataset.displayMode,
             phoneScale: O.PhoneScale, rootFont: parseFloat(RootStyle.fontSize),
+            screenShortest: O.Device.screenShortest, screenNormalization: O.Device.screenNormalization, layoutWidth: O.Device.layoutWidth, rawScreenShortest: O.Device.rawScreenShortest,
             menu: Box('#bibi-menu'), menuIcon: Box('#bibi-menu-l li .bibi-button-iconbox'), slider: Box('#bibi-slider'),
             notifierFont: parseFloat(Css('#bibi-notifier > div', 'fontSize')), nombreFont: parseFloat(Css('#bibi-nombre', 'fontSize')),
             subpanelFont: parseFloat(Css('#bibi-subpanel_config .bibi-button-label', 'fontSize')),
@@ -65,6 +67,25 @@ async function metrics(Page) {
 
 const near = (Actual, Expected, Tolerance, Label) => assert.ok(Math.abs(Actual - Expected) <= Tolerance, `${Label}: ${Actual} vs ${Expected} (tolerance ${Tolerance})`);
 const normalized = (M) => ({ rootFont: M.rootFont / M.phoneScale, menuHeight: M.menu.height / M.phoneScale, menuWidth: M.menu.width / M.phoneScale, iconWidth: M.menuIcon.width / M.phoneScale, sliderHeight: M.slider.height / M.phoneScale, notifierFont: M.notifierFont / M.phoneScale, nombreFont: M.nombreFont / M.phoneScale, subpanelFont: M.subpanelFont / M.phoneScale, bookFont: M.bookFont / M.phoneScale, itemWidth: M.itemBox.width / M.phoneScale, itemLeft: M.itemBox.x / M.phoneScale, stageWidth: M.innerWidth / M.phoneScale });
+
+// Simulates the metrics reported by an Android Edge/PWA shell on a 1440x3120 phone (DPR 3.5):
+// screen.* exposes physical device pixels while the zoomed-out root clientWidth stays at visual width.
+const stubEdgePhoneMetrics = ({ physicalWidth, physicalHeight, visualWidth, visualHeight, standalone }) => {
+    const ScreenWidth = Object.getOwnPropertyDescriptor(Screen.prototype, 'width');
+    const ScreenHeight = Object.getOwnPropertyDescriptor(Screen.prototype, 'height');
+    if(ScreenWidth?.get) Object.defineProperty(Screen.prototype, 'width', { configurable: true, get() { return physicalWidth; } });
+    if(ScreenHeight?.get) Object.defineProperty(Screen.prototype, 'height', { configurable: true, get() { return physicalHeight; } });
+    const ClientWidth = Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth');
+    const ClientHeight = Object.getOwnPropertyDescriptor(Element.prototype, 'clientHeight');
+    if(ClientWidth?.get) Object.defineProperty(Element.prototype, 'clientWidth', { configurable: true, get() { return this === document.documentElement ? visualWidth : ClientWidth.get.call(this); } });
+    if(ClientHeight?.get) Object.defineProperty(Element.prototype, 'clientHeight', { configurable: true, get() { return this === document.documentElement ? visualHeight : ClientHeight.get.call(this); } });
+    if(standalone) {
+        const Original = window.matchMedia.bind(window);
+        window.matchMedia = Query => /\(\s*display-mode\s*:\s*standalone\s*\)/i.test(Query)
+            ? { matches: true, media: Query, onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent() { return false; } }
+            : Original(Query);
+    }
+};
 
 const stubStandaloneMedia = () => {
     const Original = window.matchMedia.bind(window);
@@ -172,6 +193,29 @@ try {
             } finally { await Pwa.Close(); }
         }
         console.log('PASS installed PWA on phone hardware always uses the phone design (normal and virtual widths)');
+
+        // Galaxy S26 Edge PWA on Edge Android: 1440x3120 device-pixel screen metrics, DPR 3.5, a 980px desktop-site
+        // layout viewport, and a root clientWidth that only reports the zoomed-out visual width (412px).
+        for(const EdgeCase of [
+            { name: 'physical screen pixels', physicalWidth: 1440, physicalHeight: 3120, expectedShortest: 1440 / 3.5, expectedScale: Math.min(3, 980 / (1440 / 3.5)), normalization: 'device-pixels' },
+            { name: 'virtual screen width', physicalWidth: 945, physicalHeight: 3120, expectedShortest: 945 / 3.5, expectedScale: 3, normalization: 'installed-virtual-screen' },
+        ]) {
+            const Edge = await openReader(Browser, { viewport: { width: 980, height: 1900 }, screen: { width: 412, height: 915 }, deviceScaleFactor: 3.5, isMobile: true, hasTouch: true, userAgent: EDGE_DESKTOP_UA }, stubEdgePhoneMetrics, { physicalWidth: EdgeCase.physicalWidth, physicalHeight: EdgeCase.physicalHeight, visualWidth: 412, visualHeight: 915, standalone: true });
+            try {
+                const M = await metrics(Edge.Page);
+                assert.equal(M.device, 'smartphone'); assert.equal(M.installed, true); assert.equal(M.displayMode, 'standalone');
+                assert.equal(M.screenNormalization, EdgeCase.normalization); assert.equal(M.rawScreenShortest, EdgeCase.physicalWidth);
+                near(M.screenShortest, EdgeCase.expectedShortest, 0.0001, 'Edge corrected screen shortest side');
+                assert.equal(M.layoutWidth, 980);
+                near(M.phoneScale, EdgeCase.expectedScale, 0.0001, 'Edge phone scale');
+                near(M.rootFont, 16 * EdgeCase.expectedScale, 0.05, 'Edge scaled root font');
+                near(M.menu.height, 48 * EdgeCase.expectedScale, 0.5, 'Edge scaled menu height');
+                near(M.bookFont, 16 * EdgeCase.expectedScale, 0.1, 'Edge scaled book font');
+                near(M.bookFont / M.phoneScale, 16, 0.1, 'Edge physical book font');
+                assert.ok(M.pages > 1); assert.equal(M.scrollWidth, M.innerWidth); assert.deepEqual(Edge.Errors, []);
+                console.log('PASS Galaxy S26 Edge PWA with ' + EdgeCase.name + ' keeps physical phone typography');
+            } finally { await Edge.Close(); }
+        }
 
         // Desktop PWA / high-DPI desktop and iPad-like wide touch hardware stay desktop; standalone alone never forces a phone.
         const Desktop = await openReader(Browser, { viewport: { width: 1200, height: 800 }, screen: { width: 1920, height: 1080 }, deviceScaleFactor: 2, userAgent: DESKTOP_WINDOWS_UA }, stubStandaloneMedia);
