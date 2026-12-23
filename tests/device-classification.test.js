@@ -7,6 +7,8 @@ const IPHONE_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) AppleW
 const IPAD_DESKTOP_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.0 Safari/605.1.15";
 const DESKTOP_WINDOWS_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 const DESKTOP_LINUX_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
+const EDGE_ANDROID_UA = "Mozilla/5.0 (Linux; Android 16; SM-S947B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36 EdgA/140.0.0.0";
+const EDGE_DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36 Edg/140.0.0.0";
 
 const touchScreen = (over = {}) => ({ screenWidth: 412, screenHeight: 915, viewportWidth: 412, viewportHeight: 915, documentWidth: 412, documentHeight: 915, pointerCoarse: true, pointerFine: false, anyPointerCoarse: true, anyPointerFine: false, maxTouchPoints: 5, ...over });
 const androidPhone = (over = {}) => touchScreen({ userAgent: ANDROID_PHONE_UA, userAgentDataMobile: true, userAgentDataPlatform: "Android", platform: "Linux armv8l", ...over });
@@ -38,6 +40,76 @@ describe("Bibi device classification", () => {
         expect(state.device).toBe("smartphone");
         expect(state.reportedOs).toBe("windows");
         expect(state.uiScale).toBeCloseTo(980 / 412, 10);
+    });
+
+    test("desktop-site rendering where documentElement.clientWidth is only the visual width still finds the 980px layout", () => {
+        // Real Android desktop-site mode: window.innerWidth is the layout viewport, while the root
+        // element's clientWidth can stay at the zoomed-out visual width used by the phone screen.
+        const state = classifyBibiDevice(androidPhone({ viewportWidth: 980, viewportHeight: 1900, documentWidth: 412, documentHeight: 915, visualViewportWidth: 412, visualViewportHeight: 915, devicePixelRatio: 3.5 }));
+        expect(state.device).toBe("smartphone");
+        expect(state.layoutWidth).toBe(980);
+        expect(state.screenNormalization).toBe("css");
+        expect(state.uiScale).toBeCloseTo(980 / 412, 10);
+        const edgeDesktopUa = classifyBibiDevice(desktop({ userAgent: EDGE_DESKTOP_UA, userAgentDataPlatform: "Windows", platform: "Win32", screenWidth: 412, screenHeight: 915, viewportWidth: 980, viewportHeight: 1900, documentWidth: 412, documentHeight: 915, pointerCoarse: true, pointerFine: false, anyPointerCoarse: true, anyPointerFine: false, maxTouchPoints: 5 }));
+        expect(edgeDesktopUa.device).toBe("smartphone");
+        expect(edgeDesktopUa.reportedOs).toBe("windows");
+        expect(edgeDesktopUa.uiScale).toBeCloseTo(980 / 412, 10);
+        // Even if innerWidth were also flattened, the laid-out body still carries the 980px layout width.
+        const bodyCarriesLayout = classifyBibiDevice(androidPhone({ viewportWidth: 412, viewportHeight: 915, documentWidth: 412, documentHeight: 915, bodyWidth: 980, bodyHeight: 1900, devicePixelRatio: 3.5 }));
+        expect(bodyCarriesLayout.layoutWidth).toBe(980);
+        expect(bodyCarriesLayout.uiScale).toBeCloseTo(980 / 412, 10);
+    });
+
+    test("Galaxy S26 Edge PWA with physical device-pixel screen metrics and a visual root width is still a compact phone", () => {
+        for(const userAgent of [EDGE_ANDROID_UA, EDGE_DESKTOP_UA]) {
+            const state = classifyBibiDevice(desktop({
+                userAgent, userAgentDataMobile: false, userAgentDataPlatform: "Android", platform: "Linux armv8l",
+                screenWidth: 1440, screenHeight: 3120, devicePixelRatio: 3.5,
+                viewportWidth: 980, viewportHeight: 1900, documentWidth: 412, documentHeight: 915, visualViewportWidth: 412, visualViewportHeight: 915,
+                pointerCoarse: true, pointerFine: false, anyPointerCoarse: true, anyPointerFine: false, maxTouchPoints: 5, displayStandalone: true,
+            }));
+            expect(state.device).toBe("smartphone");
+            expect(state.installed).toBe(true);
+            expect(state.screenNormalization).toBe("device-pixels");
+            expect(state.screenShortest).toBeCloseTo(1440 / 3.5, 10);
+            expect(state.physicalLayoutWidth).toBeCloseTo(1440 / 3.5, 10);
+            expect(state.uiScale).toBeCloseTo(980 / (1440 / 3.5), 10);
+        }
+        // Some variants also copy device pixels into the layout viewport. The high DPR still identifies
+        // the raw 1440px measurement as device pixels rather than a genuine 1440 CSS px phone display.
+        const bothPhysical = classifyBibiDevice({ ...androidPhone(), userAgent: EDGE_ANDROID_UA, userAgentDataMobile: true, userAgentDataPlatform: "Android", screenWidth: 1440, screenHeight: 3120, devicePixelRatio: 3.5, viewportWidth: 1440, viewportHeight: 3120, documentWidth: 412, documentHeight: 915, displayStandalone: true });
+        expect(bothPhysical.device).toBe("smartphone");
+        expect(bothPhysical.screenNormalization).toBe("device-pixels");
+        expect(bothPhysical.physicalLayoutWidth).toBeCloseTo(1440 / 3.5, 10);
+        expect(bothPhysical.layoutWidth).toBe(1440);
+        expect(bothPhysical.uiScale).toBe(BIBI_PHONE_SCALE_MAX);
+    });
+
+    test("an installed phone PWA that exposes the virtual desktop width as screen.width falls back to its DPR-corrected phone width", () => {
+        const state = classifyBibiDevice(androidPhone({ userAgent: EDGE_ANDROID_UA, screenWidth: 945, screenHeight: 3120, devicePixelRatio: 3.5, viewportWidth: 980, viewportHeight: 1900, documentWidth: 412, documentHeight: 915, displayStandalone: true }));
+        expect(state.device).toBe("smartphone");
+        expect(state.screenNormalization).toBe("installed-virtual-screen");
+        expect(state.screenShortest).toBeCloseTo(945 / 3.5, 10);
+        expect(state.physicalLayoutWidth).toBeCloseTo(945 / 3.5, 10);
+        expect(state.uiScale).toBe(BIBI_PHONE_SCALE_MAX);
+        // Inflated raw screen metrics on a viewport that is already phone-sized must not shrink the phone twice.
+        for(const rawWidth of [980, 1440]) {
+            const normalLayout = classifyBibiDevice(androidPhone({ screenWidth: rawWidth, screenHeight: 3120, devicePixelRatio: 3.5, viewportWidth: 412, viewportHeight: 915, documentWidth: 412, documentHeight: 915, displayStandalone: true }));
+            expect(normalLayout.device).toBe("smartphone");
+            expect(normalLayout.screenNormalization).toBe("layout-viewport");
+            expect(normalLayout.screenShortest).toBeCloseTo(412, 10);
+            expect(normalLayout.uiScale).toBe(1);
+        }
+        // Ordinary high-DPI tablets and desktop touchscreens must not enter that fallback.
+        const tablet = classifyBibiDevice(touchScreen({ screenWidth: 800, screenHeight: 1280, viewportWidth: 800, viewportHeight: 1280, documentWidth: 800, documentHeight: 1280, userAgent: ANDROID_TABLET_UA, userAgentDataMobile: false, userAgentDataPlatform: "Android", devicePixelRatio: 2, displayStandalone: true }));
+        expect(tablet.device).toBe("tablet");
+        expect(tablet.screenNormalization).toBe("css");
+        expect(tablet.screenShortest).toBe(800);
+        expect(tablet.uiScale).toBe(1);
+        const physicalTablet = classifyBibiDevice(touchScreen({ screenWidth: 1600, screenHeight: 2560, viewportWidth: 800, viewportHeight: 1280, documentWidth: 800, documentHeight: 1280, userAgent: ANDROID_TABLET_UA, userAgentDataMobile: false, userAgentDataPlatform: "Android", devicePixelRatio: 2, displayStandalone: true }));
+        expect(physicalTablet.device).toBe("tablet");
+        expect(physicalTablet.screenNormalization).toBe("css");
+        expect(physicalTablet.uiScale).toBe(1);
     });
 
     test("installed PWA display modes keep a compact phone on the phone design", () => {
@@ -131,10 +203,12 @@ describe("Bibi device classification", () => {
 
     test("environment collector reads browser media features and screen geometry without using DPR for identity", () => {
         const media = new Map([["(pointer: coarse)", true], ["(display-mode: standalone)", true]]);
-        const Win = { innerWidth: 980, innerHeight: 1900, devicePixelRatio: 3, matchMedia: query => ({ matches: media.get(query) === true }), navigator: { userAgent: DESKTOP_LINUX_UA, platform: "Linux x86_64", maxTouchPoints: 5, userAgentData: { mobile: false, platform: "Linux" } }, screen: { width: 412, height: 915 }, visualViewport: { width: 980, height: 1900, scale: 1 }, document: { documentElement: { clientWidth: 980, clientHeight: 1900 } } };
+        const Win = { innerWidth: 980, innerHeight: 1900, devicePixelRatio: 3, matchMedia: query => ({ matches: media.get(query) === true }), navigator: { userAgent: DESKTOP_LINUX_UA, platform: "Linux x86_64", maxTouchPoints: 5, userAgentData: { mobile: false, platform: "Linux" } }, screen: { width: 412, height: 915 }, visualViewport: { width: 412, height: 915, scale: 0.42 }, document: { documentElement: { clientWidth: 412, clientHeight: 915 }, body: { clientWidth: 980, clientHeight: 1900 } } };
         const env = collectBibiDeviceEnvironment(Win, Win.document);
         expect(env.pointerCoarse).toBe(true);
         expect(env.pointerFine).toBe(false);
+        expect(env.documentWidth).toBe(412);
+        expect(env.bodyWidth).toBe(980);
         expect(env.displayStandalone).toBe(true);
         expect(env.displayBrowser).toBe(false);
         expect(detectBibiReportedOs(env, screenShape(env), true)).toBe("linux");

@@ -1,7 +1,13 @@
 // Bibi device classification for phone typography and touch layout. Pure helpers; no DOM at import time.
 // Mirrors Dantalian's device.js: OS/user-agent hints are evidence, not the sole authority.
-// A compact touch screen (CSS px, never DPR) is a phone even when a browser's desktop-site
-// mode or an installed PWA reports a desktop user agent and a wide virtual viewport.
+// A compact touch screen is a phone even when a browser's desktop-site mode or an installed PWA
+// reports a desktop user agent and a wide virtual viewport.
+// Android browsers do not always expose compact CSS-pixel hardware here: during desktop-site rendering
+// documentElement.clientWidth can describe only the zoomed-out visual width while window.innerWidth is
+// the real 980px layout width, and Edge/PWA can expose device pixels (or the virtual width) through
+// screen.width. Layout width therefore uses the largest viewport reading, and non-compact screen
+// metrics are converted back to CSS pixels with DPR before phone hardware is judged. DPR never makes a
+// phone larger; it only repairs the units of those screen metrics.
 
 export const BIBI_PHONE_MAX_SHORT_SIDE = 600; // CSS px; Dantalian's small-touch threshold
 export const BIBI_PHONE_SCALE_MAX = 3;       // does not magnify beyond 3x virtual width
@@ -33,6 +39,8 @@ export const collectBibiDeviceEnvironment = (Win = typeof window !== 'undefined'
         viewportHeight: positiveNumber(Win?.innerHeight),
         documentWidth: positiveNumber(Root.clientWidth),
         documentHeight: positiveNumber(Root.clientHeight),
+        bodyWidth: positiveNumber(Doc?.body?.clientWidth),
+        bodyHeight: positiveNumber(Doc?.body?.clientHeight),
         visualViewportWidth: positiveNumber(Visual.width),
         visualViewportHeight: positiveNumber(Visual.height),
         visualViewportScale: positiveNumber(Visual.scale),
@@ -85,8 +93,15 @@ export const bibiDisplayModeOf = (Env = {}) => {
     return 'unknown';
 };
 
+const largestPositive = (...Values) => {
+    const Valid = Values.filter(Value => typeof Value === 'number' && Number.isFinite(Value) && Value > 0);
+    return Valid.length ? Math.max(...Valid) : null;
+};
+
 export const classifyBibiDevice = (Env = {}) => {
-    const Shape = screenShape(Env);
+    const RawShape = screenShape(Env);
+    const RawScreenWidth = positiveNumber(Env.screenWidth), RawScreenHeight = positiveNumber(Env.screenHeight);
+    const DPR = positiveNumber(Env.devicePixelRatio);
     const TouchPoints = nonNegativeNumber(Env.maxTouchPoints) || 0;
     const PointerCoarse = Env.pointerCoarse === true;
     const PointerFine = Env.pointerFine === true;
@@ -94,10 +109,39 @@ export const classifyBibiDevice = (Env = {}) => {
     const TouchCapable = TouchPoints > 0 || PointerCoarse || AnyPointerCoarse;
     const DisplayMode = bibiDisplayModeOf(Env);
     const Installed = DisplayMode === 'standalone' || DisplayMode === 'fullscreen' || DisplayMode === 'minimal-ui' || Env.iosStandalone === true;
-    const ReportedOs = detectBibiReportedOs(Env, Shape, TouchCapable);
     const UA = lower(Env.userAgent);
     const MobileHint = Env.userAgentDataMobile === true || /(^|[^a-z])mobile\b/.test(UA);
-    // Screen dimensions are CSS pixels. devicePixelRatio is deliberately diagnostic only: a high-DPI phone is still a phone.
+    // Unlike documentElement.clientWidth, window.innerWidth and the laid-out body keep the true layout viewport
+    // width while the browser zooms a 980px desktop-site page out to fit the phone. Never let a smaller root reading hide it.
+    const LayoutWidth = largestPositive(Env.documentWidth, Env.bodyWidth, Env.viewportWidth, Env.visualViewportWidth) || RawShape.shortest;
+    const LayoutHeight = largestPositive(Env.documentHeight, Env.bodyHeight, Env.viewportHeight, Env.visualViewportHeight) || RawShape.longest;
+    const LayoutShort = LayoutWidth && LayoutHeight ? Math.min(LayoutWidth, LayoutHeight) : null;
+    const PreliminaryOs = detectBibiReportedOs(Env, RawShape, TouchCapable);
+    const MobileLike = ['android', 'ios', 'ipados'].includes(PreliminaryOs) || MobileHint || (PointerCoarse && !PointerFine && DPR >= 2.5);
+    let ScreenWidth = RawScreenWidth, ScreenHeight = RawScreenHeight, ScreenNormalization = 'css';
+    const EstimatedShortSide = RawShape.shortest && DPR ? RawShape.shortest / DPR : null;
+    if(RawShape.shortest && RawShape.shortest >= BIBI_PHONE_MAX_SHORT_SIDE && TouchCapable && DPR >= 1.5 && MobileLike && EstimatedShortSide >= 220 && EstimatedShortSide < BIBI_PHONE_MAX_SHORT_SIDE) {
+        // Raw screen.* is larger than the laid-out viewport: it is either device pixels (e.g. 1440x3120 at
+        // DPR 3.5 in desktop-site mode) or an inflated virtual reading on an already phone-sized viewport.
+        const RawIsInflated = !!LayoutShort && RawShape.shortest > LayoutShort * BIBI_PHONE_SCALE_MIN_RATIO;
+        const LayoutIsAlreadyPhoneSized = !!LayoutShort && LayoutShort < BIBI_PHONE_MAX_SHORT_SIDE;
+        // Very large raw values paired with a high DPR are device pixels even when a buggy browser uses the
+        // same number for the layout viewport (e.g. both report 1440 on a 411 CSS px phone).
+        const RawLooksLikeLargeDevicePixels = RawShape.shortest >= 1000 && DPR >= 2.5;
+        // An installed PWA can instead report its virtual desktop-like width (around 945-980) as screen.*.
+        const LooksLikeInstalledVirtualScreen = Installed && PointerCoarse && !PointerFine && DPR >= 2.5 && RawShape.shortest >= 900 && !!LayoutShort && RawShape.shortest <= LayoutShort * BIBI_PHONE_SCALE_MIN_RATIO;
+        if(RawIsInflated && LayoutIsAlreadyPhoneSized) {
+            // The layout viewport is already the physical phone width; keep that width instead of shrinking it twice.
+            const Factor = LayoutShort / RawShape.shortest;
+            ScreenWidth = RawScreenWidth * Factor; ScreenHeight = RawScreenHeight * Factor; ScreenNormalization = 'layout-viewport';
+        } else if(RawIsInflated || RawLooksLikeLargeDevicePixels) {
+            ScreenWidth = RawScreenWidth / DPR; ScreenHeight = RawScreenHeight / DPR; ScreenNormalization = 'device-pixels';
+        } else if(LooksLikeInstalledVirtualScreen) {
+            ScreenWidth = RawScreenWidth / DPR; ScreenHeight = RawScreenHeight / DPR; ScreenNormalization = 'installed-virtual-screen';
+        }
+    }
+    const Shape = screenShape({ screenWidth: ScreenWidth, screenHeight: ScreenHeight });
+    const ReportedOs = detectBibiReportedOs(Env, Shape, TouchCapable);
     const WidthKnown = !!Shape.shortest;
     const CompactScreen = WidthKnown && Shape.shortest < BIBI_PHONE_MAX_SHORT_SIDE; // < 600 CSS px, as in Dantalian
     const CompactTouch = TouchCapable && CompactScreen;
@@ -120,9 +164,7 @@ export const classifyBibiDevice = (Env = {}) => {
     else if(ReportedOs === 'linux' && WidthKnown && Shape.shortest > 840) { Device = 'desktop'; Reason = 'large Linux display'; }
 
     // Dantalian's phone font compensation: only a wide virtual viewport on real phone hardware is enlarged.
-    // The physical layout width follows current orientation; pinch zoom, DPR and keyboard height never change it.
-    const LayoutWidth = positiveNumber(Env.documentWidth) || positiveNumber(Env.viewportWidth) || positiveNumber(Env.visualViewportWidth) || Shape.shortest;
-    const LayoutHeight = positiveNumber(Env.documentHeight) || positiveNumber(Env.viewportHeight) || positiveNumber(Env.visualViewportHeight) || Shape.longest;
+    // The physical layout width follows current orientation; pinch zoom, screen normalization and keyboard height never change it.
     const LayoutLandscape = LayoutWidth && LayoutHeight ? LayoutWidth > LayoutHeight : false;
     const PhysicalLayoutWidth = Shape.shortest ? (LayoutLandscape ? Shape.longest : Shape.shortest) : null;
     const NeedsScale = Device === 'smartphone' && CompactScreen && PhysicalLayoutWidth && LayoutWidth > PhysicalLayoutWidth * BIBI_PHONE_SCALE_MIN_RATIO;
@@ -141,6 +183,10 @@ export const classifyBibiDevice = (Env = {}) => {
         physicalLayoutWidth: PhysicalLayoutWidth,
         screenShortest: Shape.shortest,
         screenLongest: Shape.longest,
+        rawScreenShortest: RawShape.shortest,
+        screenWidth: ScreenWidth,
+        screenHeight: ScreenHeight,
+        screenNormalization: ScreenNormalization,
         uiScale: UiScale,
         reason: Reason,
     };
